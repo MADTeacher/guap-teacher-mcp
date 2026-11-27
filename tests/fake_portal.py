@@ -1,9 +1,8 @@
 """Offline stand-in for GuapClient (see src/guap_teacher_mcp/client.py).
 
 FakeClient answers the requests of server.py tools from a dict of routes —
-no network, no sleeps, no real portal. Later tasks build their red-then-
-green tests for the tool layer on top of it, so its interface is the
-harness contract:
+no network, no sleeps, no real portal. The tool-layer tests drive the
+tools through this one fake, so its interface is the harness contract:
 
     FakeClient(routes=None, *, session_valid=True)
       routes  — {request_path: httpx.Response | callable(arg) -> httpx.Response};

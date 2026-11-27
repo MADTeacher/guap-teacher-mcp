@@ -6,7 +6,7 @@ stays in pages.py. The form-editing tools (edit_task, edit_material) run
 their submissions through submit_form; grade_report and the two create
 tools keep their own copies — their page fetching, payload shape and
 pre-POST snapshot/confirmation do not fit the shared pipeline without
-bending it (F19).
+bending it.
 """
 
 from __future__ import annotations
@@ -33,15 +33,14 @@ class _Submitted(NamedTuple):
     after: dict | None
 
 
-def submit_form(client, action_re, overlay, files, page_url):
-    """The five-step pipeline shared by the form-editing write tools (F19):
+def submit_form(client, action_re, overlay, page_url):
+    """The five-step pipeline shared by the form-editing write tools:
     take the form, overlay the parameters, POST it, re-read the page and
     hand the pieces back for the tool's answer.
 
     The form page is fetched from page_url (a plain read-only GET) and
     parsed with pages.parse_form_fields by action_re; overlay(form) builds
-    the payload from the parsed form; files carries a multipart upload
-    (both current callers submit plain forms and pass None). A missing
+    the payload from the parsed form. A missing
     form stops before the POST and a failed POST (anything but 200/302)
     stops before the re-read — the tool recognizes both from _Submitted
     and returns its own error payload (its ids, its wording).
@@ -60,7 +59,7 @@ def submit_form(client, action_re, overlay, files, page_url):
 
 def _listing_rows(client, list_path, params, parse, rows_key):
     """One filtered listing of a create tool: the pre-POST snapshot and
-    the post-POST confirmation read the same filtered list (F19 folds the
+    the post-POST confirmation read the same filtered list (folding the
     duplicated GET + parse)."""
     listing = client.authenticated_get(list_path, params=params)
     return parse(listing.text, filters=[]).get(rows_key, [])
@@ -269,7 +268,7 @@ def edit_task(
             return common._form_pairs(form["values"]) + common._checkbox_pairs(checkboxes)
 
         submitted = submit_form(
-            client, pages.TASK_UPDATE_ACTION_RE, overlay, None, edit_url
+            client, pages.TASK_UPDATE_ACTION_RE, overlay, edit_url
         )
         if not submitted.form:
             return common._dump(
@@ -513,7 +512,7 @@ def edit_material(
             return common._form_pairs(form["values"]) + common._checkbox_pairs(checkboxes)
 
         submitted = submit_form(
-            client, pages.MATERIAL_UPDATE_ACTION_RE, overlay, None, edit_url
+            client, pages.MATERIAL_UPDATE_ACTION_RE, overlay, edit_url
         )
         if not submitted.form:
             return common._dump(

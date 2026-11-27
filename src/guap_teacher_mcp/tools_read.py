@@ -581,9 +581,10 @@ def get_notice(notice_id: int, semester: str) -> str:
         notice_id: id объявления (list_notices).
         semester: id семестра (filter_options list_notices, например '28').
     """
-    if not str(semester).isdigit():
-        # The semester goes straight into the path: digits only, before any
-        # request is built (read-only tool).
+    if not (str(semester).isascii() and str(semester).isdigit()):
+        # The semester goes straight into the path: ASCII digits only —
+        # non-ASCII digits like ٢٨ pass isdigit() — before any request is
+        # built (read-only tool).
         return common._dump({"error": "semester должен быть числом (id семестра)"})
     path = f"/inside/professor/notice/{notice_id}/{semester}"
     with common._authed_client() as client:

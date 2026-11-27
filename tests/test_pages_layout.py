@@ -276,7 +276,7 @@ def test_empty_table_is_not_a_warning() -> None:
     assert "parse_warning" not in grades
 
 
-# F17: a single <select> without a marked option submits its first option
+# A single <select> without a marked option submits its first option
 # (browser behaviour, same as selected_value) instead of dropping out of
 # the POST as None.
 SELECT_WITHOUT_SELECTED_HTML = """

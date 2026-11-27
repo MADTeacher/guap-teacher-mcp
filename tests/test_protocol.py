@@ -6,6 +6,7 @@ import pytest
 from openpyxl import load_workbook
 
 from guap_teacher_mcp.protocol import (
+    COLUMNS,
     DEFAULT_PORTAL_STATUS,
     SHEET,
     append_records,
@@ -165,8 +166,13 @@ def test_existing_journal_with_missing_header_column_is_rejected(tmp_path):
     xlsx = tmp_path / "Протокол.xlsx"
     append_records(_record(101), xlsx)
     # Simulate an older layout: the "Портал" header cell is gone.
+    portal_column = next(
+        column
+        for column, (header, *_rest) in enumerate(COLUMNS, 1)
+        if header == "Портал"
+    )
     wb = load_workbook(xlsx)
-    wb[SHEET].cell(row=1, column=13).value = None
+    wb[SHEET].cell(row=1, column=portal_column).value = None
     wb.save(xlsx)
 
     with pytest.raises(ValueError) as excinfo:

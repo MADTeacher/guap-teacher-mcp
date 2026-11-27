@@ -141,7 +141,7 @@ class GuapClient:
         if readonly and is_state_changing(path):
             # The raw path keeps the message safe for paths httpx cannot
             # normalize (fail-closed branch of is_state_changing).
-            raise PermissionError(f"read-only client refuses {path}")
+            raise PermissionError(f"read-only client refuses {path!r}")
         response = self._client.get(path, params=params)
         return response
 
@@ -159,7 +159,7 @@ class GuapClient:
         NotAuthenticatedError instead of returning the page; everything
         else — including in-portal redirects — comes back as is. This is
         what replaced the pre-flight check_session probe of every tool
-        call (F12): one request instead of two.
+        call: one request instead of two.
         """
         response = self.get(path, params, readonly=readonly)
         reason = lost_session_reason(response)

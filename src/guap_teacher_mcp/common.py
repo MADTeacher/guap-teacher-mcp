@@ -35,7 +35,7 @@ from .auth import authenticate_with_browser, load_cookie_string, session_path  #
 from .client import GuapClient, NotAuthenticatedError
 from .paths import default_download_dir
 
-# The «no parallel requests to the portal» rule as code (F11): every portal
+# The «no parallel requests to the portal» rule as code: every portal
 # access runs under this lock — through _authed_client() for the tools that
 # use it, explicitly in check_auth_status and discover_teacher_routes.
 _portal_lock = threading.Lock()
@@ -145,7 +145,7 @@ def _get_client() -> GuapClient:
     return GuapClient(cookie)
 
 
-# The process-wide client (F12): one GuapClient reused across tool calls
+# The process-wide client: one GuapClient reused across tool calls
 # while the stored cookie string is unchanged, so requests share one
 # connection pool instead of paying a fresh client per call. Only touch
 # these under _portal_lock (_authed_client/_shared_client do).
@@ -362,8 +362,8 @@ def _authed_client() -> Iterator[GuapClient]:
 
     The whole `with` block — every request a tool makes inside it — runs
     under _portal_lock, so requests can never overlap even when the SDK
-    serves tools from several worker threads (F11). No session probe and
-    no close here (F12): a lost session is recognized on the page answer
+    serves tools from several worker threads. No session probe and
+    no close here: a lost session is recognized on the page answer
     itself (client.authenticated_get raises), and the shared client lives
     on for the next call.
     """

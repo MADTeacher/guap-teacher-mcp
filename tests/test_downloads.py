@@ -1,4 +1,4 @@
-"""Offline tests for the download tools (F03): the file name a response
+"""Offline tests for the download tools: the file name a response
 provides — from Content-Disposition or from the URL — must never move the
 saved file outside the target directory.
 

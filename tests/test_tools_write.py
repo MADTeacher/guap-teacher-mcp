@@ -10,7 +10,7 @@ token, method override, overlaid fields) plus a couple of replayed
 form fields to prove the whole form is submitted, not just the delta.
 All ids and names are synthetic (900001..., Иванов И. И.); grade_report
 tests pass mark/status/comment explicitly except the two that pin its
-None-means-keep semantics (F09).
+None-means-keep semantics.
 """
 
 from __future__ import annotations
@@ -243,7 +243,7 @@ async def test_grade_report_rejects_negative_mark_before_any_request(call, porta
 
 @pytest.mark.asyncio
 async def test_grade_report_without_arguments_changes_nothing(call, portal) -> None:
-    # No parameter at all: nothing is requested, nothing changes (F09).
+    # No parameter at all: nothing is requested, nothing changes.
     result = await call("grade_report", report_id=REPORT_ID)
     assert result == {
         "error": "укажите хотя бы один параметр: mark/status/comment"
@@ -256,7 +256,7 @@ async def test_grade_report_keeps_status_and_comment_when_only_mark_given(
     call, portal
 ) -> None:
     # None means "keep" for status/comment too: only the mark is overlaid,
-    # the form's current status and comment are replayed as-is (F09).
+    # the form's current status and comment are replayed as-is.
     portal.routes[REPORT_EDIT_PATH] = httpx.Response(200, text=fx.REPORT_EDIT_HTML)
     portal.routes[REPORT_POST_PATH] = httpx.Response(302)
     result = await call("grade_report", report_id=REPORT_ID, mark=8)
@@ -958,7 +958,7 @@ async def test_create_notice_form_and_post_errors(call, portal) -> None:
     assert len(portal.calls) == 3  # create page + snapshot + failed POST
 
 
-# --- F15: truthful `created`, same-name warning, redirect on success --------
+# --- truthful `created`, same-name warning, redirect on success -------------
 #
 # A Laravel validation error answers with the same 302 as success, and a
 # same-named row may already exist (retry after a timeout), so a creation
