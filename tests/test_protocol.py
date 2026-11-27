@@ -158,6 +158,24 @@ def test_append_cli_reports_skipped_duplicates(tmp_path, capsys):
     assert "skipped 1 duplicate(s)" in out
 
 
+def test_existing_journal_with_missing_header_column_is_rejected(tmp_path):
+    """Opening an existing workbook validates the header: a journal whose
+    header lacks a column is rejected with an error naming the file and
+    the column (reading rows skips the missing field silently instead)."""
+    xlsx = tmp_path / "Протокол.xlsx"
+    append_records(_record(101), xlsx)
+    # Simulate an older layout: the "Портал" header cell is gone.
+    wb = load_workbook(xlsx)
+    wb[SHEET].cell(row=1, column=13).value = None
+    wb.save(xlsx)
+
+    with pytest.raises(ValueError) as excinfo:
+        append_records(_record(102), xlsx)
+    message = str(excinfo.value)
+    assert str(xlsx) in message
+    assert "Портал" in message
+
+
 def test_mark_posted_unknown_report_id(tmp_path):
     xlsx = tmp_path / "Протокол.xlsx"
     append_records(_record(101), xlsx)
