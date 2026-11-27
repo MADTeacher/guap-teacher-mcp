@@ -32,7 +32,7 @@ PROFILE_HTML = """
 <h3 class="text-center">Иванов И. И.</h3>
 <a href="/inside/professor/tasks">Задания</a>
 <a href="/inside/professor/reports">Отчёты</a>
-<a href="https://guap.ru">Внешняя ссылка</a>
+<a href="https://example.com">Внешняя ссылка</a>
 </body></html>
 """
 
