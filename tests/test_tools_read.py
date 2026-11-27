@@ -312,6 +312,18 @@ async def test_get_page_rejects_paths_outside_cabinet(call, portal) -> None:
     assert portal.calls == []  # nothing requested for a rejected path
 
 
+@pytest.mark.asyncio
+async def test_get_page_refuses_action_routes(call, portal) -> None:
+    # Actions on the portal are plain links; get_page never GETs one (F04).
+    for path in (
+        "/inside/professor/materials/900003/remove",
+        "/inside/professor/notice/1/../../tasks/1/remove",
+    ):
+        result = await call("get_page", path=path)
+        assert result == {"error": f"путь запрещён: {path}"}
+    assert portal.calls == []  # refused before any request
+
+
 # --- list_reports -----------------------------------------------------------
 
 
@@ -632,6 +644,14 @@ async def test_get_notice_returns_card_fields_and_groups(call, portal) -> None:
     assert set(result["manage"]) == {"edit_url", "remove_url", "copy_url"}
 
 
+@pytest.mark.asyncio
+async def test_get_notice_rejects_non_numeric_semester(call, portal) -> None:
+    # The semester id goes straight into the path: only digits are allowed.
+    result = await call("get_notice", notice_id=900001, semester="28/remove")
+    assert "error" in result
+    assert portal.calls == []  # nothing requested for a rejected semester
+
+
 # --- download_url -----------------------------------------------------------
 
 
@@ -714,6 +734,14 @@ async def test_get_schedule_rejects_unknown_view(call, portal) -> None:
     result = await call("get_schedule", view="month")
     assert "error" in result
     assert portal.calls == []
+
+
+@pytest.mark.asyncio
+async def test_get_schedule_rejects_bad_date(call, portal) -> None:
+    # date_iso goes straight into the path: it must be a ГГГГ-ММ-ДД date.
+    result = await call("get_schedule", view="day", date_iso="27.11.2026")
+    assert "error" in result
+    assert portal.calls == []  # nothing requested for a rejected date
 
 
 # --- shared error and gating branches ---------------------------------------

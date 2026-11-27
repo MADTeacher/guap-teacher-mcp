@@ -23,6 +23,8 @@ from typing import Callable, Optional, Union
 
 import httpx
 
+from guap_teacher_mcp.client import is_state_changing
+
 RouteHandler = Union[httpx.Response, Callable[[Optional[dict]], httpx.Response]]
 
 
@@ -53,7 +55,10 @@ class FakeClient:
     def get(
         self, path: str, params: Optional[dict] = None, *, readonly: bool = True
     ) -> httpx.Response:
-        """GET a page; the readonly keyword is recorded, not enforced yet."""
+        """GET a page; the readonly keyword is recorded and enforced like in
+        GuapClient (the same is_state_changing check — one source of truth)."""
+        if readonly and is_state_changing(path):
+            raise PermissionError(f"read-only client refuses {path}")
         self.calls.append(
             {"method": "GET", "path": path, "params": params, "readonly": readonly}
         )
