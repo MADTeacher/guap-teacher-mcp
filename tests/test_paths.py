@@ -16,6 +16,8 @@ def test_default_is_cwd_dot_guap_mcp_tmp(tmp_path, monkeypatch) -> None:
     assert paths.default_download_dir() == Path.cwd() / ".guap_mcp_tmp"
 
 
-def test_server_literal_matches_paths_until_the_copy_is_removed() -> None:
-    # server.py keeps its own literal until a later task switches it to paths.
-    assert server.DEFAULT_DOWNLOAD_DIR_NAME == paths.DEFAULT_DOWNLOAD_DIR_NAME
+def test_server_uses_the_light_paths_module() -> None:
+    # The download dir is defined once in the package: server.py imports
+    # the helper from paths and keeps no own copy of it or of the literal.
+    assert server.default_download_dir is paths.default_download_dir
+    assert not hasattr(server, "DEFAULT_DOWNLOAD_DIR_NAME")

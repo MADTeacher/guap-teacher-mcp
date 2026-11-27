@@ -575,10 +575,9 @@ async def test_list_subjects_searches_with_explicit_semester(call, portal) -> No
     result = await call("list_subjects", semester="28")
     (recorded,) = portal.calls
     assert recorded["path"] == "/inside/subjects/new"
-    # NOTE: server._filters drops the empty searchtext, so only the semester
-    # is actually requested (comment in server.py claims searchtext is sent;
-    # see task report, concern C2).
-    assert recorded["params"] == {"semester": "28"}
+    # The portal only runs the search when searchtext is present, so the
+    # empty value is sent explicitly (_filters alone would drop it).
+    assert recorded["params"] == {"semester": "28", "searchtext": ""}
     assert result["count"] == 2  # non-numeric and non-subject links excluded
     assert result["page"] == 1 and result["last_page"] == 2
     assert result["subjects"] and set(result["subjects"][0]) == {
@@ -593,7 +592,7 @@ async def test_list_subjects_fetches_default_semester_first(call, portal) -> Non
     result = await call("list_subjects")
     assert [c["params"] for c in portal.calls] == [
         None,  # first: bare form fetch for the portal default semester
-        {"semester": "28"},  # then: the actual search
+        {"semester": "28", "searchtext": ""},  # then: the actual search
     ]
     assert result["default_semester"] == "28"
     assert result["count"] == 2
@@ -787,6 +786,16 @@ async def test_download_url_saves_file(call, portal, tmp_path) -> None:
 async def test_download_url_rejects_foreign_hosts(call, portal) -> None:
     result = await call("download_url", url="https://example.com/file.pdf")
     assert "error" in result
+    assert portal.calls == []
+
+
+@pytest.mark.asyncio
+async def test_download_url_refuses_unparseable_urls(call, portal) -> None:
+    # A URL httpx cannot parse (non-printable character, invalid port) is
+    # refused with the same answer as a foreign host, not an opaque crash.
+    for url in ("/inside/x\x00y.pdf", "https://pro.guap.ru:bad/file.pdf"):
+        result = await call("download_url", url=url)
+        assert result == {"error": "разрешены только ссылки pro.guap.ru"}
     assert portal.calls == []
 
 
