@@ -2,9 +2,15 @@
 
 pro.guap.ru has no public JSON API: the cabinet is a set of Laravel-rendered
 HTML pages guarded by session cookies (PHPSESSID) issued after Keycloak SSO.
-This client carries those cookies and never follows redirects, so that
-"302 -> oauth/login" can be reported as an auth failure instead of silently
-parsing the login page.
+This client carries those cookies and never follows redirects, so a lost
+session is recognized on the response itself (`lost_session_reason`): a
+redirect out of the cabinet or the SSO login form served as a page answer.
+Page fetches go through `authenticated_get`, which turns such an answer
+into NotAuthenticatedError; `check_session` keeps its own stricter probe
+of /inside/profile for the explicit status check.
+
+The server uses one client per process (rebuilt when the stored cookie
+changes) and serializes portal access, so no two requests ever overlap.
 """
 
 from __future__ import annotations
@@ -77,6 +83,26 @@ class _PortalCookies(httpx.Auth):
         yield request
 
 
+def lost_session_reason(response: httpx.Response) -> Optional[str]:
+    """Session-loss verdict for a page response (pure function).
+
+    A redirect whose location leaves the cabinet (not an /inside/* path —
+    neither starting with /inside nor pointing at ://pro.guap.ru/inside),
+    or the SSO login form served as a 200 page, names the reason; anything
+    else (healthy pages, in-portal redirects, error answers) is None.
+    `check_session` deliberately stays stricter: there ANY redirect on
+    /inside/profile means «not authenticated».
+    """
+    if response.status_code in (301, 302, 303, 307, 308):
+        location = response.headers.get("location", "?")
+        if location.startswith("/inside") or "://pro.guap.ru/inside" in location:
+            return None
+        return f"redirect to {location}"
+    if response.status_code == 200 and "kc-form-login" in response.text:
+        return "SSO login form returned"
+    return None
+
+
 class GuapClient:
     """Cookie-authenticated HTTP client for /inside/* pages."""
 
@@ -120,6 +146,28 @@ class GuapClient:
         response = self._client.get(path, params=params)
         return response
 
+    def authenticated_get(
+        self,
+        path: str,
+        params: Optional[dict[str, str | int]] = None,
+        *,
+        readonly: bool = True,
+    ) -> httpx.Response:
+        """GET an /inside/* page and judge the session on the answer.
+
+        A login-like response (see `lost_session_reason` — a redirect out
+        of the cabinet, or the SSO login form served as 200) raises
+        NotAuthenticatedError instead of returning the page; everything
+        else — including in-portal redirects — comes back as is. This is
+        what replaced the pre-flight check_session probe of every tool
+        call (F12): one request instead of two.
+        """
+        response = self.get(path, params, readonly=readonly)
+        reason = lost_session_reason(response)
+        if reason is not None:
+            raise NotAuthenticatedError(f"сессия недействительна: {reason}")
+        return response
+
     def post_form(
         self, path: str, data: dict[str, str] | list[tuple[str, str]]
     ) -> httpx.Response:
@@ -148,6 +196,12 @@ class GuapClient:
 
     def check_session(self) -> tuple[bool, str]:
         """Check whether the stored session is still valid.
+
+        Stricter than `lost_session_reason`: any redirect on
+        /inside/profile means «not authenticated». Used only by the
+        explicit status tools (check_auth_status, discover_teacher_routes)
+        — ordinary page fetches judge the session on the response itself
+        (`authenticated_get`), without a probe request.
 
         Returns (is_valid, human_readable_status).
         """

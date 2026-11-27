@@ -17,6 +17,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import anyio.to_thread
+
 GUAP_URL = "https://pro.guap.ru"
 # Any /inside/* page redirects to the SSO login when not authenticated,
 # so it doubles as a convenient login entry point.
@@ -157,7 +159,10 @@ async def authenticate_with_browser(
 
     save_path = save_path or session_path()
 
-    if not _ensure_playwright_browsers():
+    # The check/install (up to ten minutes for a first `playwright install`)
+    # must not block the server's event loop: this coroutine runs on it, so
+    # the blocking part is offloaded to a worker thread (F11).
+    if not await anyio.to_thread.run_sync(_ensure_playwright_browsers):
         return {"success": False, "error": "Playwright Chromium is not available"}
 
     try:

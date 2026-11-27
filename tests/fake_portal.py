@@ -23,7 +23,11 @@ from typing import Callable, Optional, Union
 
 import httpx
 
-from guap_teacher_mcp.client import is_state_changing
+from guap_teacher_mcp.client import (
+    NotAuthenticatedError,
+    is_state_changing,
+    lost_session_reason,
+)
 
 RouteHandler = Union[httpx.Response, Callable[[Optional[dict]], httpx.Response]]
 
@@ -63,6 +67,18 @@ class FakeClient:
             {"method": "GET", "path": path, "params": params, "readonly": readonly}
         )
         return self._respond(path, params)
+
+    def authenticated_get(
+        self, path: str, params: Optional[dict] = None, *, readonly: bool = True
+    ) -> httpx.Response:
+        """Mirror of GuapClient.authenticated_get: the session verdict comes
+        from the real lost_session_reason (one source of truth), so a
+        login-like canned response raises like the real client would."""
+        response = self.get(path, params, readonly=readonly)
+        reason = lost_session_reason(response)
+        if reason is not None:
+            raise NotAuthenticatedError(f"сессия недействительна: {reason}")
+        return response
 
     def post_form(self, path: str, data: dict) -> httpx.Response:
         self.calls.append(

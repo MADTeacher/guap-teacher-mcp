@@ -12,7 +12,12 @@ from typing import Callable
 import httpx
 import pytest
 
-from guap_teacher_mcp.client import GuapClient, is_state_changing
+from guap_teacher_mcp.client import (
+    GuapClient,
+    NotAuthenticatedError,
+    is_state_changing,
+    lost_session_reason,
+)
 
 COOKIE = "PHPSESSID=offline-test"
 
@@ -83,6 +88,61 @@ def test_check_session_404() -> None:
         valid, status = client.check_session()
     assert valid is False
     assert status == "HTTP 404 for /inside/profile (unexpected)"
+
+
+# --- lost-session verdict on the response itself (F12) ----------------------
+
+
+@pytest.mark.parametrize(
+    ("status_code", "extra", "expected"),
+    [
+        # A healthy page is no session loss.
+        (200, {"text": "<html><body>Профиль</body></html>"}, None),
+        # An SSO login form served as 200 is.
+        (
+            200,
+            {"text": '<html><body><form class="kc-form-login">login</form></body></html>'},
+            "SSO login form returned",
+        ),
+        # Redirects out of the cabinet (SSO login) are session loss...
+        (301, {"headers": {"location": "/oauth/login"}}, "redirect to /oauth/login"),
+        (
+            302,
+            {"headers": {"location": "https://sso.guap.ru/oauth2/auth"}},
+            "redirect to https://sso.guap.ru/oauth2/auth",
+        ),
+        (303, {"headers": {"location": "/oauth/login?next=/inside"}}, "redirect to /oauth/login?next=/inside"),
+        (307, {"headers": {"location": "/oauth/login"}}, "redirect to /oauth/login"),
+        (308, {"headers": {"location": "https://sso.guap.ru/x"}}, "redirect to https://sso.guap.ru/x"),
+        # ...while redirects inside the cabinet are data, not session loss.
+        (302, {"headers": {"location": "/inside/professor/tasks?page=2"}}, None),
+        (302, {"headers": {"location": "https://pro.guap.ru/inside/profile"}}, None),
+        # Neither a redirect nor a login form: no verdict.
+        (404, {"text": "not found"}, None),
+        (500, {"text": "boom"}, None),
+    ],
+)
+def test_lost_session_reason(status_code, extra, expected) -> None:
+    # Pure function: a redirect whose location leaves /inside/* (or a
+    # 200 that is the SSO login form) names the reason; everything else
+    # is None. check_session keeps its own stricter logic beside it.
+    response = httpx.Response(status_code, **extra)
+    assert lost_session_reason(response) == expected
+
+
+def test_authenticated_get_raises_on_login_like_response() -> None:
+    # The session verdict is taken on the page response itself: a login-like
+    # answer raises instead of handing the login page to the caller.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, text='<html><body><form class="kc-form-login">login</form></body></html>'
+        )
+
+    with make_client(handler) as client:
+        with pytest.raises(NotAuthenticatedError) as excinfo:
+            client.authenticated_get("/inside/profile")
+    assert "сессия недействительна" in str(excinfo.value)
+    assert "SSO login form" in str(excinfo.value)
 
 
 def test_check_session_500() -> None:

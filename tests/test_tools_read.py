@@ -223,16 +223,13 @@ async def test_list_my_pages_returns_name_and_inside_links(call, portal) -> None
 
 
 @pytest.mark.asyncio
-async def test_list_my_pages_reports_invalid_session(
-    call, monkeypatch, tmp_path
-) -> None:
-    # The harness stubs _authed_client away, so this test runs the real
-    # one: it probes the session and refuses a dead one — the refusal
+async def test_list_my_pages_reports_invalid_session(call, portal) -> None:
+    # The session is judged on the page response itself (F12): a redirect
+    # out of the cabinet raises in authenticated_get, and the refusal
     # reaches the model as ToolError, not as an error dict (F10).
-    monkeypatch.setattr(
-        server, "_get_client", lambda: FakeClient(session_valid=False)
+    portal.routes["/inside/profile"] = httpx.Response(
+        302, headers={"location": "https://sso.guap.ru/oauth/login"}
     )
-    monkeypatch.setenv("GUAP_DOWNLOAD_DIR", str(tmp_path / "downloads"))
     with pytest.raises(ToolError, match="сессия недействительна"):
         await call("list_my_pages")
 

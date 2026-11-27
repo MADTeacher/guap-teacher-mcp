@@ -20,14 +20,27 @@ from guap_teacher_mcp import server
 def portal(tmp_path, monkeypatch) -> FakeClient:
     """A FakeClient wired into server.py in place of the real GuapClient.
 
-    Downloads (GUAP_DOWNLOAD_DIR) are redirected to tmp_path/"downloads"
-    so nothing lands in the workspace during tests.
+    The real _authed_client stays in place — its _portal_lock and the
+    shared-client logic (F11/F12) cover every tool call the same way they
+    do in production. Only the pieces under it are swapped: the stored
+    cookie (load_cookie_string) answers a fixed value and GuapClient
+    builds the fake; _get_client is patched for discover_teacher_routes,
+    which builds its own raw client. The module-level shared client is
+    reset around the test so nothing leaks between tests. Downloads
+    (GUAP_DOWNLOAD_DIR) are redirected to tmp_path/"downloads" so nothing
+    lands in the workspace during tests.
     """
     fake = FakeClient()
-    monkeypatch.setattr(server, "_authed_client", lambda: fake)
+    monkeypatch.setattr(server, "load_cookie_string", lambda: "PHPSESSID=offline-test")
+    monkeypatch.setattr(server, "GuapClient", lambda cookie: fake)
     monkeypatch.setattr(server, "_get_client", lambda: fake)
     monkeypatch.setenv("GUAP_DOWNLOAD_DIR", str(tmp_path / "downloads"))
-    return fake
+    server._shared_client_obj = None
+    server._shared_client_cookie = None
+    yield fake
+    server._shared_client_obj = None
+    server._shared_client_cookie = None
+    fake.close()
 
 
 @pytest.fixture
