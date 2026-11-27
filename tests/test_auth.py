@@ -88,6 +88,33 @@ def test_save_session_cookies_opens_file_with_owner_only_mode(tmp_path, monkeypa
         assert stat.S_IMODE(save_path.stat().st_mode) == 0o600
 
 
+def test_save_session_cookies_keeps_existing_file_when_nothing_to_keep(tmp_path):
+    # (a) a pre-existing file stays byte-identical when no cookie survives
+    # the domain filter...
+    save_path = tmp_path / "session.json"
+    original = json.dumps(
+        {
+            "saved_at": "2026-01-01T00:00:00+00:00",
+            "cookies": [{"name": "portal", "value": "1", "domain": "pro.guap.ru"}],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    save_path.write_text(original, encoding="utf-8")
+
+    foreign = [
+        {"name": "sso_c", "value": "c", "domain": "sso.guap.ru"},
+        {"name": "counter_d", "value": "d", "domain": "yandex.ru"},
+    ]
+    assert auth.save_session_cookies(save_path, foreign) == 0
+    assert save_path.read_text(encoding="utf-8") == original
+
+    # (b) ... and when the file does not exist it is not created.
+    fresh_path = tmp_path / "fresh" / "session.json"
+    assert auth.save_session_cookies(fresh_path, foreign) == 0
+    assert not fresh_path.exists()
+
+
 def test_load_cookie_string_ignores_foreign_and_lookalike_domains(tmp_path):
     path = tmp_path / "session.json"
     data = {

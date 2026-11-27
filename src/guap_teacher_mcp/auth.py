@@ -58,12 +58,16 @@ def save_session_cookies(save_path: Path, cookies: list[dict]) -> int:
     """Store portal cookies in an owner-only JSON file.
 
     Keeps only cookies whose domain is exactly in PORTAL_COOKIE_DOMAINS.
+    When nothing is kept, returns 0 without touching the filesystem: an
+    existing session file stays as is and no new file is created.
     The parent directory is created with mode 0o700 and the file is written
     through os.open with mode 0o600, so a freshly created file is readable
     by its owner only; os.chmod afterwards tightens a pre-existing file
     where the platform allows it. Returns the number of cookies kept.
     """
     kept = [c for c in cookies if c.get("domain") in PORTAL_COOKIE_DOMAINS]
+    if not kept:
+        return 0
     save_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = {
         "saved_at": datetime.now(timezone.utc).isoformat(),
