@@ -20,11 +20,13 @@ from guap_teacher_mcp import server
 def portal(tmp_path, monkeypatch) -> FakeClient:
     """A FakeClient wired into server.py in place of the real GuapClient.
 
-    Downloads (GUAP_DOWNLOAD_DIR) are redirected to tmp_path/"downloads"
-    so nothing lands in the workspace during tests.
+    Only the client factory (_get_client) is swapped: the real
+    _authed_client stays in place, so its session pre-flight and the
+    _portal_lock serialization (F11) cover every tool call the same way
+    they do in production. Downloads (GUAP_DOWNLOAD_DIR) are redirected
+    to tmp_path/"downloads" so nothing lands in the workspace during tests.
     """
     fake = FakeClient()
-    monkeypatch.setattr(server, "_authed_client", lambda: fake)
     monkeypatch.setattr(server, "_get_client", lambda: fake)
     monkeypatch.setenv("GUAP_DOWNLOAD_DIR", str(tmp_path / "downloads"))
     return fake

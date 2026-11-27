@@ -18,10 +18,13 @@ as read-only skill:// resources (Skills over MCP).
 from __future__ import annotations
 
 import functools
+import inspect
 import json
 import re
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
@@ -43,6 +46,11 @@ from .client import GuapClient, NotAuthenticatedError
 from .paths import default_download_dir
 
 mcp = MCPServer("guap-teacher")
+
+# The «no parallel requests to the portal» rule as code (F11): every portal
+# access runs under this lock — through _authed_client() for the tools that
+# use it, explicitly in check_auth_status and discover_teacher_routes.
+_portal_lock = threading.Lock()
 
 # MCP annotations: protocol-level hints about what a tool does. Without
 # them the SDK defaults announce every tool as non-readonly and
@@ -191,27 +199,57 @@ def _scan_untrusted(source: str, rows: list[dict], fields: tuple[str, ...]) -> d
     return section
 
 
+def _map_tool_error(exc: Exception) -> Optional[ToolError]:
+    """Map a planned failure to the ToolError the model can read.
+
+    Shared by the sync and async wrappers of `_tool_errors` (one mapping,
+    two calling conventions). PermissionError is matched before OSError
+    (it is a subclass of it). Anything unplanned maps to None and keeps
+    the original exception.
+    """
+    if isinstance(exc, NotAuthenticatedError):
+        return ToolError(f"{exc} Сначала вызовите authenticate.")
+    if isinstance(exc, httpx.HTTPError):
+        return ToolError(f"портал недоступен: {exc}")
+    if isinstance(exc, PermissionError):
+        return ToolError(f"действие недоступно в режиме чтения: {exc}")
+    if isinstance(exc, OSError):
+        return ToolError(f"файловая ошибка: {exc}")
+    return None
+
+
 def _tool_errors(fn):
     """Surface planned failures to the model as ToolError.
 
+    The SDK runs async tools on the event loop and plain tools in a worker
+    thread, and it picks the mode from the registered object itself: a
+    plain tool must get a plain wrapper (an async wrapper would pull the
+    blocking body back onto the loop), while authenticate stays async.
     The SDK turns any other exception into a generic "Error executing
     tool <name>" and keeps the exception text server-side; ToolError is
-    the one channel that carries a useful message across. PermissionError
-    is matched before OSError (it is a subclass of it).
+    the one channel that carries a useful message across.
     """
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def wrapper(*args, **kwargs):
+            try:
+                return await fn(*args, **kwargs)
+            except Exception as exc:
+                if (mapped := _map_tool_error(exc)) is not None:
+                    raise mapped from exc
+                raise
+
+        return wrapper
 
     @functools.wraps(fn)
-    async def wrapper(*args, **kwargs):
+    def wrapper(*args, **kwargs):
         try:
-            return await fn(*args, **kwargs)
-        except NotAuthenticatedError as exc:
-            raise ToolError(f"{exc} Сначала вызовите authenticate.") from exc
-        except httpx.HTTPError as exc:
-            raise ToolError(f"портал недоступен: {exc}") from exc
-        except PermissionError as exc:
-            raise ToolError(f"действие недоступно в режиме чтения: {exc}") from exc
-        except OSError as exc:
-            raise ToolError(f"файловая ошибка: {exc}") from exc
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            if (mapped := _map_tool_error(exc)) is not None:
+                raise mapped from exc
+            raise
 
     return wrapper
 
@@ -238,7 +276,7 @@ async def authenticate(timeout_s: int = 180, headless: bool = False) -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def check_auth_status() -> str:
+def check_auth_status() -> str:
     """Проверить, жива ли сохранённая сессия pro.guap.ru.
 
     Возвращает статус и расположение файла сессии.
@@ -252,7 +290,7 @@ async def check_auth_status() -> str:
                 "reason": f"файл сессии не найден или пуст: {path}",
             }
         )
-    with GuapClient(cookie) as client:
+    with _portal_lock, GuapClient(cookie) as client:
         valid, status = client.check_session()
     return _dump(
         {
@@ -265,7 +303,7 @@ async def check_auth_status() -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def list_my_pages() -> str:
+def list_my_pages() -> str:
     """Показать стартовую страницу кабинета (/inside/profile): ФИО и все видимые разделы.
 
     Возвращает ФИО со страницы профиля и список ссылок на внутренние страницы
@@ -294,7 +332,7 @@ async def list_my_pages() -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def discover_teacher_routes(
+def discover_teacher_routes(
     max_requests: int = 40, crawl: bool = False
 ) -> str:
     """Снять карту маршрутов преподавателя на pro.guap.ru.
@@ -315,7 +353,7 @@ async def discover_teacher_routes(
             безвредные найденные ссылки и парсить загруженные страницы
             (медленнее, но полнее).
     """
-    with _get_client() as client:
+    with _portal_lock, _get_client() as client:
         valid, status = client.check_session()
         if not valid:
             return _dump({"error": f"сессия недействительна: {status}"})
@@ -333,7 +371,7 @@ async def discover_teacher_routes(
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
+def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
     """Загрузить любую внутреннюю страницу кабинета и вернуть её текст и ссылки.
 
     Полезно, чтобы изучить конкретную страницу (например, список заданий или
@@ -468,18 +506,29 @@ def _normalize_notice_datetime(value: str) -> Optional[str]:
     return None
 
 
-def _authed_client() -> GuapClient:
-    client = _get_client()
-    valid, status = client.check_session()
-    if not valid:
-        client.close()
-        raise NotAuthenticatedError(f"сессия недействительна: {status}")
-    return client
+@contextmanager
+def _authed_client() -> Iterator[GuapClient]:
+    """Gate every tool's portal access: the lock, then a checked client.
+
+    The whole `with` block — every request a tool makes inside it — runs
+    under _portal_lock, so requests can never overlap even when the SDK
+    serves tools from several worker threads (F11).
+    """
+    with _portal_lock:
+        client = _get_client()
+        valid, status = client.check_session()
+        if not valid:
+            client.close()
+            raise NotAuthenticatedError(f"сессия недействительна: {status}")
+        try:
+            yield client
+        finally:
+            client.close()
 
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def list_reports(
+def list_reports(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
     group: Optional[str] = None,
@@ -536,7 +585,7 @@ async def list_reports(
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def get_report(report_id: int) -> str:
+def get_report(report_id: int) -> str:
     """Детали отчёта студента: статус, баллы, комментарии, файл (только чтение).
 
     GET /inside/professor/reports/{id}/edit — страница проверки отчёта:
@@ -576,7 +625,7 @@ async def get_report(report_id: int) -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def download_report(report_id: int, save_dir: Optional[str] = None) -> str:
+def download_report(report_id: int, save_dir: Optional[str] = None) -> str:
     """Скачать файл студенческого отчёта на диск (только чтение).
 
     GET /inside/professor/reports/{id}/download. Имя файла берётся из
@@ -608,7 +657,7 @@ async def download_report(report_id: int, save_dir: Optional[str] = None) -> str
 
 @mcp.tool(annotations=WRITE)
 @_tool_errors
-async def grade_report(
+def grade_report(
     report_id: int,
     mark: Optional[int] = None,
     status: Optional[str] = None,
@@ -733,7 +782,7 @@ async def grade_report(
 
 @mcp.tool(annotations=WRITE)
 @_tool_errors
-async def edit_task(
+def edit_task(
     task_id: int,
     deadline: Optional[str] = None,
     visible: Optional[bool] = None,
@@ -862,7 +911,7 @@ async def edit_task(
 
 @mcp.tool(annotations=WRITE)
 @_tool_errors
-async def create_material(
+def create_material(
     name: str,
     subject: str,
     groups: list[str],
@@ -1009,7 +1058,7 @@ async def create_material(
 
 @mcp.tool(annotations=WRITE)
 @_tool_errors
-async def edit_material(
+def edit_material(
     material_id: int,
     visible: bool,
     semester: Optional[str] = None,
@@ -1100,7 +1149,7 @@ async def edit_material(
 
 @mcp.tool(annotations=WRITE)
 @_tool_errors
-async def create_notice(
+def create_notice(
     title: str,
     descr: str,
     subjects: list[str],
@@ -1317,7 +1366,7 @@ async def create_notice(
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def list_tasks(
+def list_tasks(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
     type: Optional[str] = None,
@@ -1352,7 +1401,7 @@ async def list_tasks(
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def get_task(task_id: int) -> str:
+def get_task(task_id: int) -> str:
     """Карточка задания с матрицей «студенты × отчёты» (только чтение).
 
     GET /inside/professor/tasks/{id}/show. Возвращает: заголовок и h5-поля
@@ -1392,7 +1441,7 @@ async def get_task(task_id: int) -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def list_subjects(
+def list_subjects(
     semester: Optional[str] = None,
     group: Optional[str] = None,
     type: Optional[str] = None,
@@ -1459,7 +1508,7 @@ async def list_subjects(
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def get_subject(subject_id: int) -> str:
+def get_subject(subject_id: int) -> str:
     """Карточка дисциплины: направление, кафедра, контроль, часы, группы (только чтение).
 
     GET /inside/subjects/{id}. В groups — группы дисциплины с id и именами;
@@ -1480,7 +1529,7 @@ async def get_subject(subject_id: int) -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def get_group_grades(subject_id: int, group_id: int) -> str:
+def get_group_grades(subject_id: int, group_id: int) -> str:
     """Ведомость «Список группы» по дисциплине и группе (только чтение).
 
     GET /inside/groups/{subject_id}/{group_id}: ФИО студентов, статус и
@@ -1514,7 +1563,7 @@ async def get_group_grades(subject_id: int, group_id: int) -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def get_group_info(group_id: int) -> str:
+def get_group_info(group_id: int) -> str:
     """Список группы по явному id: номер группы и студенты с № по журналу (чтение).
 
     GET /inside/groups/{gid}/info (например /inside/groups/7434/info):
@@ -1536,7 +1585,7 @@ async def get_group_info(group_id: int) -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def get_student(student_id: int) -> str:
+def get_student(student_id: int) -> str:
     """Карточка студента: группа, специальность, статус, контакты (только чтение).
 
     GET /inside/profile/{id}: имя, h5-поля (институт, группа, студбилет,
@@ -1552,7 +1601,7 @@ async def get_student(student_id: int) -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def list_materials(
+def list_materials(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
     text: Optional[str] = None,
@@ -1583,7 +1632,7 @@ async def list_materials(
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def list_notices(
+def list_notices(
     semester: Optional[str] = None,
     text: Optional[str] = None,
     per_page: int = 100,
@@ -1619,7 +1668,7 @@ async def list_notices(
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def get_notice(notice_id: int, semester: str) -> str:
+def get_notice(notice_id: int, semester: str) -> str:
     """Карточка объявления: текст и студенты с отметками прочтения (только чтение).
 
     GET /inside/professor/notice/{id}/{sem}: заголовок страницы, поля
@@ -1667,7 +1716,7 @@ def _allowed_download_url(url: str) -> bool:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def download_url(url: str, save_dir: Optional[str] = None) -> str:
+def download_url(url: str, save_dir: Optional[str] = None) -> str:
     """Скачать файл по ссылке с pro.guap.ru (материалы и т.п.; только чтение).
 
     Принимаются только пути/ссылки на pro.guap.ru (например, file_url из
@@ -1699,7 +1748,7 @@ async def download_url(url: str, save_dir: Optional[str] = None) -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def list_security_alerts(limit: int = 50) -> str:
+def list_security_alerts(limit: int = 50) -> str:
     """Журнал обнаружённых промпт-инъекций в работах студентов (только чтение).
 
     Записи появляются автоматически: list_reports/get_report/get_task
@@ -1719,7 +1768,7 @@ async def list_security_alerts(limit: int = 50) -> str:
 
 @mcp.tool(annotations=READ)
 @_tool_errors
-async def get_schedule(
+def get_schedule(
     view: str = "day",
     date_iso: Optional[str] = None,
     iso_year: Optional[int] = None,
