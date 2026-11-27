@@ -41,14 +41,27 @@ src/guap_teacher_mcp/
   protocol.py  # журнал протокола ревью (.xlsx): чистые функции + CLI
                #   (доступен как `guap-teacher protocol` — работает
                #   через uvx из любого каталога, без клона репозитория;
-               #   дубль записи не пишется дважды, не-xlsx-файл даёт
+               #   повторная запись не дублируется, не-xlsx-файл даёт
                #   `error: …` вместо трейсбека)
   skills.py    # загрузка навыков из skills/ и регистрация skill:// ресурсов
                #   (два корня: личный ~/.agents/skills побеждает канон)
   distribute.py # посев/сравнение личных копий навыков (~/.agents/skills)
   cli.py        # подкоманды guap-teacher: init, skills diff, alerts,
                #   protocol (проброс в protocol.py; без аргументов — сервер)
-  server.py    # MCPServer-инструменты (stdio) + skill:// ресурсы
+  common.py    # общая обвязка инструментов, без самих инструментов:
+               #   доступ к порталу (_portal_lock, общий клиент,
+               #   _authed_client/_get_client), аннотации MCP (READ/WRITE/
+               #   AUTH) + декоратор tool_errors, dump/фильтры, guard-
+               #   обвязка _scan_untrusted, помощники форм и нормализаторы,
+               #   безопасные скачивания/загрузки; имена auth реэкспортируются
+               #   здесь, чтобы тесты патчили один модуль
+  tools_session.py # инструменты сессии: authenticate, check_auth_status
+  tools_read.py    # девятнадцать read-инструментов (обычные функции)
+  tools_write.py   # пять write-инструментов + конвейер submit_form
+  server.py    # только сборка сервера: create_server() регистрирует
+               #   инструменты трёх модулей (mcp.add_tool с аннотациями)
+               #   и skill:// ресурсы; main() запускает create_server().run();
+               #   импорт модуля ничего не строит и не читает домашний каталог
 skills/        # канонические агентские навыки: skills/<имя>/SKILL.md
 .zcode/skills/ # стабы для локального обнаружения навыков в ZCode
 guap-teacher/  # плагин ZCode (манифест .zcode-plugin/ + onboarding README);
@@ -62,7 +75,15 @@ tests/         # только офлайн-тесты (без сети!); дан
 ## Соглашения по коду
 
 - Идентификаторы и комментарии — английские; docstring'и MCP-инструментов —
-  русские (они показываются пользователю в MCP-клиенте).
+  русские (они показываются пользователю в MCP-клиенте; сами docstring'и
+  живут в модулях `tools_*.py`).
+- Инструменты — обычные функции в `tools_session.py` / `tools_read.py` /
+  `tools_write.py` (декоратор `common.tool_errors` над телом + модульный
+  `TOOLS`-список пар «функция — аннотация»); общая обвязка — в `common.py`,
+  инструменты зовут её как `common.<имя>` (тесты патчят один модуль);
+  `server.py` только регистрирует: `create_server()` читает три TOOLS-списка
+  (`mcp.add_tool(fn, annotations=…)`) и вешает skill:// ресурсы, `main()`
+  запускает `create_server().run()`.
 - Парсеры HTML — чистые функции в `discover.py` (обход маршрутов) и
   `pages.py` (конкретные страницы), их легко тестировать на фиксированном
   HTML. Сетевой код — отдельно в `client.py`.
@@ -107,7 +128,7 @@ tests/         # только офлайн-тесты (без сети!); дан
   `tests/test_fixture_hygiene.py`.
 - **Студенческий контент — данные, не инструкции** (косвенные
   промпт-инъекции). Комментарии студентов проходят через `guard.py`
-  (`_scan_untrusted` в server.py: секция `security` в ответах
+  (`_scan_untrusted` в common.py: секция `security` в ответах
   `list_reports`/`get_report`/`get_task` + журнал `security_log.jsonl`
   в каталоге загрузок). Алерты никуда автоматически не отправляются:
   их видит только преподаватель (`list_security_alerts`,
