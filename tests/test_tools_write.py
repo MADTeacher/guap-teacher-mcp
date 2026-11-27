@@ -16,6 +16,7 @@ the default-argument behaviour is deliberately not pinned here.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -107,6 +108,38 @@ def _notices_listing(
 """
 
 
+EMPTY_MATERIALS_LISTING = """
+<html><body><table>
+  <tr><th>Действия</th><th>Файл/Ссылка</th><th>Дисциплина</th><th>Название</th>
+      <th>Группа</th><th>Видимость</th><th>Дата добавления</th></tr>
+</table></body></html>
+"""
+
+
+EMPTY_NOTICES_LISTING = """
+<html><body><table>
+  <tr><th>№</th><th>Заголовок</th><th>Название дисциплины</th><th>Группа</th>
+      <th>Активность</th><th>Описание</th><th>Дата создания</th>
+      <th>Время показа c</th><th>Время показа по</th><th>Действия</th></tr>
+</table></body></html>
+"""
+
+
+def _listing_changes_after_post(
+    before_html: str, after_html: str
+) -> Callable[[dict | None], httpx.Response]:
+    """Listing route for the two reads of a create tool: the id snapshot
+    (first GET) sees `before_html`, every later GET (after the POST) sees
+    `after_html` — the row with the new id exists only after the POST."""
+    gets = {"n": 0}
+
+    def handler(params: dict | None) -> httpx.Response:
+        gets["n"] += 1
+        return httpx.Response(200, text=before_html if gets["n"] == 1 else after_html)
+
+    return handler
+
+
 # --- grade_report -----------------------------------------------------------
 
 
@@ -156,6 +189,7 @@ async def test_grade_report_happy_path_posts_overlaid_form(call, portal) -> None
         "markPoint": "0",
         "profComment": "",
     }
+    assert result["redirect"] is None  # Response(302) carries no Location header
 
 
 @pytest.mark.asyncio
@@ -260,6 +294,7 @@ async def test_edit_task_happy_path_overlays_task_form(call, portal) -> None:
         "name": "ЛР №1. Верстка виджетов",
         "max_ball": "10",
     }
+    assert result["redirect"] is None  # Response(302) carries no Location header
 
 
 @pytest.mark.asyncio
@@ -339,8 +374,11 @@ async def test_create_material_url_source_keeps_safe_defaults(call, portal) -> N
     portal.routes[MATERIALS_POST_ACTION] = httpx.Response(
         302, headers={"location": "/inside/professor/materials"}
     )
-    portal.routes["/inside/professor/materials"] = httpx.Response(
-        200, text=_materials_listing(name, material_id=900042, semester="28")
+    # The id snapshot (before the POST) sees no such material; the row with
+    # the new id 900042 exists only on the confirmation read after the POST.
+    portal.routes["/inside/professor/materials"] = _listing_changes_after_post(
+        EMPTY_MATERIALS_LISTING,
+        _materials_listing(name, material_id=900042, semester="28"),
     )
     result = await call(
         "create_material",
@@ -352,15 +390,17 @@ async def test_create_material_url_source_keeps_safe_defaults(call, portal) -> N
     )
     assert [(c["method"], c["path"]) for c in portal.calls] == [
         ("GET", MATERIALS_CREATE_PATH),
+        ("GET", "/inside/professor/materials"),  # id snapshot before the POST
         ("POST", MATERIALS_POST_ACTION),
         ("GET", "/inside/professor/materials"),
     ]
     # The create form lives on a state-changing route: fetched explicitly
     # with readonly=False (the read-only boundary would refuse it), while
-    # the confirmation listing stays read-only.
+    # the snapshot and the confirmation listing stay read-only.
     assert portal.calls[0]["readonly"] is False
-    assert portal.calls[2]["readonly"] is True
-    post = portal.calls[1]
+    assert portal.calls[1]["readonly"] is True
+    assert portal.calls[3]["readonly"] is True
+    post = portal.calls[2]
     sent = dict(post["data"])
     assert sent["token"] == "csrf-2"  # CSRF token from the create form
     assert sent["name"] == name
@@ -374,9 +414,13 @@ async def test_create_material_url_source_keeps_safe_defaults(call, portal) -> N
     assert "isPublic" not in sent
     assert "isNeedNotification" not in sent
     assert post["files"] is None
-    listing = portal.calls[2]
+    listing = portal.calls[3]
     assert listing["params"] == {"text": name, "perPage": 25, "semester": "28"}
-    assert result["created"] is True
+    # The snapshot asks for exactly the same filters as the confirmation read.
+    assert portal.calls[1]["params"] == listing["params"]
+    assert result["created"] is True  # 900042 was not in the snapshot
+    assert result["same_name_before"] == 0
+    assert "warning" not in result
     assert result["material"]["name"] == name
     assert result["material"]["material_id"] == 900042
     assert set(result["material"]) == {
@@ -392,6 +436,7 @@ async def test_create_material_url_source_keeps_safe_defaults(call, portal) -> N
         "added_at",
     }
     assert result["http_status"] == 302
+    assert result["redirect"] == "/inside/professor/materials"
     assert result["submitted"] == {
         "name": name,
         "subject": "900001",
@@ -415,8 +460,9 @@ async def test_create_material_file_upload_with_visible_and_notify(
         200, text=fx.MATERIALS_CREATE_HTML
     )
     portal.routes[MATERIALS_POST_ACTION] = httpx.Response(302)
-    portal.routes["/inside/professor/materials"] = httpx.Response(
-        200, text=_materials_listing(name, material_id=900042, semester="28")
+    portal.routes["/inside/professor/materials"] = _listing_changes_after_post(
+        EMPTY_MATERIALS_LISTING,
+        _materials_listing(name, material_id=900042, semester="28"),
     )
     result = await call(
         "create_material",
@@ -427,20 +473,19 @@ async def test_create_material_file_upload_with_visible_and_notify(
         visible=True,
         notify=True,
     )
-    post = portal.calls[1]
+    post = portal.calls[2]
     assert post["files"] == {"file": ("lekciya_900001.pdf", payload)}
     sent = dict(post["data"])
     assert sent["isPublic"] == "on"  # visible=True
     assert sent["isNeedNotification"] == "on"  # notify=True
     assert sent["semesters"] == "28"  # default semester taken from the form
     assert sent["url"] == ""  # no url for a file upload
-    # The confirmation search runs in the semester we posted to.
-    assert portal.calls[2]["params"] == {
-        "text": name,
-        "perPage": 25,
-        "semester": "28",
-    }
+    # The snapshot and the confirmation search run in the semester we posted to.
+    expected_params = {"text": name, "perPage": 25, "semester": "28"}
+    assert portal.calls[1]["params"] == expected_params
+    assert portal.calls[3]["params"] == expected_params
     assert result["created"] is True
+    assert result["same_name_before"] == 0
     assert result["submitted"]["source"] == "lekciya_900001.pdf"
 
 
@@ -487,11 +532,14 @@ async def test_create_material_form_page_and_post_errors(call, portal) -> None:
     assert result == {"error": "форма создания материала не найдена (HTTP 404)"}
     assert len(portal.calls) == 1
 
-    # POST rejected -> no confirmation listing.
+    # POST rejected -> no confirmation listing (the id snapshot precedes it).
     portal.routes[MATERIALS_CREATE_PATH] = httpx.Response(
         200, text=fx.MATERIALS_CREATE_HTML
     )
     portal.routes[MATERIALS_POST_ACTION] = httpx.Response(500, text="boom")
+    portal.routes["/inside/professor/materials"] = httpx.Response(
+        200, text=EMPTY_MATERIALS_LISTING
+    )
     result = await call(
         "create_material",
         name="Тестовый материал",
@@ -500,8 +548,9 @@ async def test_create_material_form_page_and_post_errors(call, portal) -> None:
         url="https://example.com/m",
     )
     assert result["error"] == "HTTP 500 при отправке формы"
-    # Phase 1 left one GET; this phase adds create page + failed POST, no listing.
-    assert len(portal.calls) == 3
+    # Phase 1 left one GET; this phase adds create page + snapshot + failed
+    # POST, no confirmation listing.
+    assert len(portal.calls) == 4
 
 
 # --- edit_material ----------------------------------------------------------
@@ -610,8 +659,11 @@ async def test_create_notice_happy_path_posts_form_fields(call, portal) -> None:
     portal.routes[NOTICE_POST_ACTION] = httpx.Response(
         302, headers={"location": "/inside/professor/notice/new"}
     )
-    portal.routes["/inside/professor/notice/new"] = httpx.Response(
-        200, text=_notices_listing(title, notice_id=900003, semester="28")
+    # The id snapshot (before the POST) sees no such notice; the row with
+    # the new id 900003 exists only on the confirmation read after the POST.
+    portal.routes["/inside/professor/notice/new"] = _listing_changes_after_post(
+        EMPTY_NOTICES_LISTING,
+        _notices_listing(title, notice_id=900003, semester="28"),
     )
     result = await call(
         "create_notice",
@@ -626,14 +678,16 @@ async def test_create_notice_happy_path_posts_form_fields(call, portal) -> None:
     )
     assert [(c["method"], c["path"]) for c in portal.calls] == [
         ("GET", "/inside/professor/notice/create/28"),
+        ("GET", "/inside/professor/notice/new"),  # id snapshot before the POST
         ("POST", NOTICE_POST_ACTION),
         ("GET", "/inside/professor/notice/new"),
     ]
-    # The create form is fetched with readonly=False; the confirmation
-    # listing (/notice/new) stays read-only.
+    # The create form is fetched with readonly=False; the snapshot and the
+    # confirmation listing (/notice/new) stay read-only.
     assert portal.calls[0]["readonly"] is False
-    assert portal.calls[2]["readonly"] is True
-    post = portal.calls[1]
+    assert portal.calls[1]["readonly"] is True
+    assert portal.calls[3]["readonly"] is True
+    post = portal.calls[2]
     sent = dict(post["data"])
     assert sent["token"] == "csrf-4"  # CSRF token from the create form
     assert sent["semester"] == "28"
@@ -645,8 +699,12 @@ async def test_create_notice_happy_path_posts_form_fields(call, portal) -> None:
     assert ("idepc[]", "900001") in post["data"]
     assert ("grid[]", "900002") in post["data"]
     assert post["files"] is None
-    assert portal.calls[2]["params"] == {"text": title, "semester": "28"}
-    assert result["created"] is True
+    assert portal.calls[3]["params"] == {"text": title, "semester": "28"}
+    # The snapshot asks for exactly the same filters as the confirmation read.
+    assert portal.calls[1]["params"] == portal.calls[3]["params"]
+    assert result["created"] is True  # 900003 was not in the snapshot
+    assert result["same_name_before"] == 0
+    assert "warning" not in result
     assert result["notice"]["notice_id"] == 900003
     assert result["notice"]["title"] == title
     assert set(result["notice"]) == {
@@ -663,6 +721,7 @@ async def test_create_notice_happy_path_posts_form_fields(call, portal) -> None:
         "actions",
     }
     assert result["http_status"] == 302
+    assert result["redirect"] == "/inside/professor/notice/new"
     assert result["submitted"] == {
         "title": title,
         "descr": descr,
@@ -700,6 +759,7 @@ async def test_create_notice_falls_back_to_default_semester_and_first_type(
         ("GET", "/inside/professor/notice/create"),  # plain page -> 404
         ("GET", "/inside/professor/notice/new"),  # default semester lookup
         ("GET", "/inside/professor/notice/create/28"),  # retry with it
+        ("GET", "/inside/professor/notice/new"),  # id snapshot (with params)
         ("POST", NOTICE_POST_ACTION),
         ("GET", "/inside/professor/notice/new"),  # confirmation (with params)
     ]
@@ -707,11 +767,14 @@ async def test_create_notice_falls_back_to_default_semester_and_first_type(
     assert portal.calls[0]["readonly"] is False
     assert portal.calls[1]["readonly"] is True
     assert portal.calls[2]["readonly"] is False
-    assert portal.calls[4]["readonly"] is True
+    assert portal.calls[3]["readonly"] is True
+    assert portal.calls[5]["readonly"] is True
     assert portal.calls[-1]["params"] == {"text": title, "semester": "28"}
+    assert portal.calls[3]["params"] == portal.calls[-1]["params"]
     # notice_type=None mirrors the browser: the first <option> is submitted.
-    assert dict(portal.calls[3]["data"])["type"] == "info"
+    assert dict(portal.calls[4]["data"])["type"] == "info"
     assert result["created"] is False
+    assert result["same_name_before"] == 0
     assert result["notice"] is None
     assert result["http_status"] == 302
 
@@ -780,7 +843,7 @@ async def test_create_notice_form_and_post_errors(call, portal) -> None:
     )
     assert len(portal.calls) == 3  # create + lookup; retry skipped (no default)
 
-    # POST rejected -> no confirmation listing.
+    # POST rejected -> no confirmation listing (the id snapshot precedes it).
     portal.calls.clear()
     portal.routes[NOTICE_POST_ACTION] = httpx.Response(500, text="boom")
     result = await call(
@@ -792,4 +855,179 @@ async def test_create_notice_form_and_post_errors(call, portal) -> None:
         semester="28",
     )
     assert result["error"] == "HTTP 500 при отправке формы"
-    assert len(portal.calls) == 2  # create page + failed POST
+    assert len(portal.calls) == 3  # create page + snapshot + failed POST
+
+
+# --- F15: truthful `created`, same-name warning, redirect on success --------
+#
+# A Laravel validation error answers with the same 302 as success, and a
+# same-named row may already exist (retry after a timeout), so a creation
+# is confirmed only by a row whose id was absent from the pre-POST snapshot
+# of the same filtered list; the redirect address is reported on success.
+
+
+@pytest.mark.asyncio
+async def test_create_material_created_false_when_name_existed_and_portal_rejected(
+    call, portal
+) -> None:
+    name = "Тестовый материал"
+    # The list is unchanged: the only same-named row (900042) predates the
+    # POST, and the portal rejected the form with a plain 302.
+    listing = httpx.Response(
+        200, text=_materials_listing(name, material_id=900042, semester="28")
+    )
+    portal.routes[MATERIALS_CREATE_PATH] = httpx.Response(
+        200, text=fx.MATERIALS_CREATE_HTML
+    )
+    portal.routes["/inside/professor/materials"] = listing
+    portal.routes[MATERIALS_POST_ACTION] = httpx.Response(
+        302, headers={"location": "/inside/professor/materials/create"}
+    )
+    result = await call(
+        "create_material",
+        name=name,
+        subject="900001",
+        groups=["900002"],
+        url="https://example.com/m",
+        semester="28",
+    )
+    assert [(c["method"], c["path"]) for c in portal.calls] == [
+        ("GET", MATERIALS_CREATE_PATH),
+        ("GET", "/inside/professor/materials"),  # id snapshot before the POST
+        ("POST", MATERIALS_POST_ACTION),
+        ("GET", "/inside/professor/materials"),
+    ]
+    assert result["created"] is False  # 900042 was already in the snapshot
+    assert result["material"] is None
+    assert result["same_name_before"] == 1
+    assert "дубликат" in result["warning"]
+    assert result["http_status"] == 302
+    assert result["redirect"] == "/inside/professor/materials/create"
+
+
+@pytest.mark.asyncio
+async def test_create_material_created_true_only_for_a_new_id(call, portal) -> None:
+    name = "Тестовый материал"
+    portal.routes[MATERIALS_CREATE_PATH] = httpx.Response(
+        200, text=fx.MATERIALS_CREATE_HTML
+    )
+    portal.routes[MATERIALS_POST_ACTION] = httpx.Response(
+        302, headers={"location": "/inside/professor/materials"}
+    )
+    # The snapshot is empty; the row with the new id 900043 appears after
+    # the POST.
+    portal.routes["/inside/professor/materials"] = _listing_changes_after_post(
+        EMPTY_MATERIALS_LISTING,
+        _materials_listing(name, material_id=900043, semester="28"),
+    )
+    result = await call(
+        "create_material",
+        name=name,
+        subject="900001",
+        groups=["900002"],
+        url="https://example.com/m",
+        semester="28",
+    )
+    assert result["created"] is True  # 900043 was not in the snapshot
+    assert result["material"]["material_id"] == 900043
+    assert result["same_name_before"] == 0
+    assert "warning" not in result
+    assert result["redirect"] == "/inside/professor/materials"
+
+
+@pytest.mark.asyncio
+async def test_create_notice_duplicate_after_retry_created_with_warning(
+    call, portal
+) -> None:
+    title = "Тестовое объявление"
+    # A retry after a timeout: the snapshot already holds the first attempt
+    # (900003), the POST goes through and creates the duplicate 900044.
+    first_row = _notices_listing(title, notice_id=900003, semester="28")
+
+    def two_rows(notice_id: int) -> str:
+        return f"""
+<html><body><table>
+  <tr><th>№</th><th>Заголовок</th><th>Название дисциплины</th><th>Группа</th>
+      <th>Активность</th><th>Описание</th><th>Дата создания</th>
+      <th>Время показа c</th><th>Время показа по</th><th>Действия</th></tr>
+  <tr>
+    <td>1</td><td>{title}</td>
+    <td><a href="/inside/subjects/900001">Тестовая дисциплина</a></td>
+    <td><a class="link" href="/inside/groups/900001/info">0001</a></td>
+    <td class="text-center"><i title="Активно"></i></td>
+    <td><span title="Текст объявления">Текст объявления</span></td>
+    <td><span class="badge">01.12.2026</span></td>
+    <td><span class="badge">10:00:00 01.12.2026</span></td>
+    <td><span class="badge">18:00:00 15.12.2026</span></td>
+    <td class="text-center">
+        <a title="Показать" href="/inside/professor/notice/900003/28"></a>
+    </td>
+  </tr>
+  <tr>
+    <td>2</td><td>{title}</td>
+    <td><a href="/inside/subjects/900001">Тестовая дисциплина</a></td>
+    <td><a class="link" href="/inside/groups/900001/info">0001</a></td>
+    <td class="text-center"><i title="Активно"></i></td>
+    <td><span title="Текст объявления">Текст объявления</span></td>
+    <td><span class="badge">02.12.2026</span></td>
+    <td><span class="badge">10:00:00 02.12.2026</span></td>
+    <td><span class="badge">18:00:00 16.12.2026</span></td>
+    <td class="text-center">
+        <a title="Показать" href="/inside/professor/notice/{notice_id}/28"></a>
+    </td>
+  </tr>
+</table></body></html>
+"""
+
+    portal.routes["/inside/professor/notice/create/28"] = httpx.Response(
+        200, text=fx.NOTICE_CREATE_HTML
+    )
+    portal.routes[NOTICE_POST_ACTION] = httpx.Response(
+        302, headers={"location": "/inside/professor/notice/new"}
+    )
+    portal.routes["/inside/professor/notice/new"] = _listing_changes_after_post(
+        first_row, two_rows(notice_id=900044)
+    )
+    result = await call(
+        "create_notice",
+        title=title,
+        descr="",
+        subjects=["900001"],
+        groups=["900002"],
+        semester="28",
+    )
+    assert [(c["method"], c["path"]) for c in portal.calls] == [
+        ("GET", "/inside/professor/notice/create/28"),
+        ("GET", "/inside/professor/notice/new"),  # id snapshot before the POST
+        ("POST", NOTICE_POST_ACTION),
+        ("GET", "/inside/professor/notice/new"),
+    ]
+    assert result["created"] is True  # 900044 was not in the snapshot
+    assert result["notice"]["notice_id"] == 900044  # the first new row
+    assert result["same_name_before"] == 1
+    assert "дубликат" in result["warning"]
+    assert result["redirect"] == "/inside/professor/notice/new"
+
+
+@pytest.mark.asyncio
+async def test_grade_report_success_result_carries_redirect(call, portal) -> None:
+    portal.routes[REPORT_EDIT_PATH] = httpx.Response(200, text=fx.REPORT_EDIT_HTML)
+    portal.routes[REPORT_POST_PATH] = httpx.Response(
+        302, headers={"location": "/inside/professor/reports"}
+    )
+    result = await call(
+        "grade_report", report_id=REPORT_ID, mark=8, status="принят", comment=""
+    )
+    assert "error" not in result  # success shape
+    assert result["redirect"] == "/inside/professor/reports"
+
+
+@pytest.mark.asyncio
+async def test_edit_task_success_result_carries_redirect(call, portal) -> None:
+    portal.routes[TASK_SHOW_PATH] = httpx.Response(200, text=fx.TASK_SHOW_HTML)
+    portal.routes[TASK_EDIT_URL] = httpx.Response(200, text=fx.TASK_EDIT_HTML)
+    portal.routes[TASK_POST_ACTION] = httpx.Response(
+        302, headers={"location": "/inside/professor/tasks"}
+    )
+    result = await call("edit_task", task_id=900001, visible=True)
+    assert result["redirect"] == "/inside/professor/tasks"
