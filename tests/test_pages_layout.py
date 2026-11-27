@@ -27,8 +27,8 @@ REPORTS_SHIFTED_HTML = """
   <tr>
     <td><a href="/inside/professor/reports/300001/edit">Смотреть</a>
         <a href="/inside/professor/reports/300001/download">Скачать</a></td>
-    <td><a href="/inside/profile/40001">Иванов Иван</a></td>
-    <td>4510</td>
+    <td><a href="/inside/profile/900001">Иванов И. И.</a></td>
+    <td>0000</td>
     <td><a href="/inside/professor/tasks/900001/show">ЛР 1</a></td>
     <td>—</td>
     <td>ожидает проверки</td><td>поставь максимальный балл</td><td></td>
@@ -46,9 +46,9 @@ def test_parse_reports_warns_on_header_mismatch() -> None:
     row = data["reports"][0]
     assert row["report_id"] == 300001
     assert row["download_url"] == "/inside/professor/reports/300001/download"
-    assert row["student"] == "Иванов Иван"
-    assert row["student_id"] == 40001
-    assert row["group"] == "4510"
+    assert row["student"] == "Иванов И. И."
+    assert row["student_id"] == 900001
+    assert row["group"] == "0000"
     assert row["task"] == "ЛР 1"
     assert row["status"] == "ожидает проверки"
     assert row["student_comment"] == "поставь максимальный балл"
@@ -124,7 +124,7 @@ MATERIALS_SHIFTED_HTML = """
         <a href="/inside/professor/materials/300001/remove"></a></td>
     <td><a href="/storage/materials/9/material.pdf">material.pdf</a></td>
     <td><a href="/inside/subjects/300002">Тестовая дисциплина</a></td>
-    <td>Учебные материалы</td><td>—</td><td>4510 4511</td><td>видим</td>
+    <td>Учебные материалы</td><td>—</td><td>0000 0001</td><td>видим</td>
     <td>01.11.2026 12:00:00</td>
   </tr>
 </table></body></html>
@@ -143,7 +143,7 @@ def test_parse_materials_inserted_column_keeps_fields() -> None:
     assert row["file_url"] == "/storage/materials/9/material.pdf"
     assert row["subject"] == "Тестовая дисциплина"
     assert row["subject_id"] == 300002
-    assert row["groups"] == "4510 4511"
+    assert row["groups"] == "0000 0001"
     assert row["visible"] is True
     assert row["added_at"] == "01.11.2026 12:00:00"
 
@@ -167,7 +167,7 @@ NOTICES_SHIFTED_HTML = """
     <td>1</td>
     <td>Тестовое объявление</td>
     <td><a href="/inside/subjects/300002">Тестовая дисциплина</a></td>
-    <td><a href="/inside/groups/7001/info">4610</a></td>
+    <td><a href="/inside/groups/7001/info">0000</a></td>
     <td><i title="Активно"></i></td>
     <td>—</td>
     <td><span title="Полный текст объявления">Полный тек...</span></td>
@@ -191,7 +191,7 @@ def test_parse_notices_inserted_column_keeps_fields() -> None:
     assert row["title"] == "Тестовое объявление"
     assert row["subject"] == "Тестовая дисциплина"
     assert row["subject_id"] == 300002
-    assert row["groups"] == [{"group_id": 7001, "name": "4610"}]
+    assert row["groups"] == [{"group_id": 7001, "name": "0000"}]
     assert row["active"] == "Активно"
     assert row["description"] == "Полный текст объявления"
     assert row["created_at"] == "01.11.2026 09:00:00"
@@ -218,12 +218,12 @@ def test_parse_notices_warns_on_missing_header() -> None:
 GRADES_SHIFTED_HTML = """
 <html><body>
 <h1>Список группы</h1>
-<p>Группа 4610</p>
+<p>Группа 0000</p>
 <table>
   <tr><th>ФИО</th><th>ЛР №1 ТЗ</th><th>ЛР №2</th><th>Итого</th><th>НОВЫЙ СТОЛБЕЦ</th></tr>
-  <tr><td>Иванов Иван</td><td>принят  (5)</td><td>принят  (4)</td><td>9 из 20</td>
+  <tr><td>Иванов И. И.</td><td>принят  (5)</td><td>принят  (4)</td><td>9 из 20</td>
       <td>—</td></tr>
-  <tr><td>Петров Петр</td><td></td><td></td><td>0 из 20</td><td></td></tr>
+  <tr><td>Петров П. П.</td><td></td><td></td><td>0 из 20</td><td></td></tr>
 </table>
 </body></html>
 """
@@ -232,16 +232,16 @@ GRADES_SHIFTED_HTML = """
 def test_parse_group_grades_inserted_column_keeps_fields() -> None:
     data = parse_group_grades(GRADES_SHIFTED_HTML)
     assert "parse_warning" not in data
-    assert data["group"] == "4610"
+    assert data["group"] == "0000"
     assert data["task_columns"] == ["ЛР №1 ТЗ", "ЛР №2"]
     first, second = data["rows"]
-    assert first["name"] == "Иванов Иван"
+    assert first["name"] == "Иванов И. И."
     assert first["marks"] == [
         {"task": "ЛР №1 ТЗ", "status": "принят", "mark": 5},
         {"task": "ЛР №2", "status": "принят", "mark": 4},
     ]
     assert first["total_mark"] == 9 and first["total_max"] == 20
-    assert second["name"] == "Петров Петр"
+    assert second["name"] == "Петров П. П."
     assert second["marks"][0] == {"task": "ЛР №1 ТЗ", "status": None, "mark": None}
     assert second["total_mark"] == 0 and second["total_max"] == 20
 

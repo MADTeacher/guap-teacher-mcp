@@ -211,6 +211,31 @@ def _columns(
     return None, [h for h in expected if h not in got]
 
 
+def _table_layout(
+    html: str, expected: tuple[str, ...]
+) -> tuple[Optional[BeautifulSoup], Optional[dict[str, int]], Optional[str]]:
+    """First table, its {header: index} map and a layout-drift warning.
+
+    The warning is None when the table is present and carries every
+    expected header; otherwise the column map is None and the warning
+    names the problem («таблица не найдена» or «нет колонок: …»).
+    """
+    table = _first_table(html)
+    if table is None:
+        return None, None, "таблица не найдена"
+    columns, missing = _columns(table, expected)
+    if columns is None:
+        return table, None, "нет колонок: " + ", ".join(missing)
+    return table, columns, None
+
+
+def _with_warning(result: dict, warning: Optional[str]) -> dict:
+    """Attach `parse_warning` to a parser result when the layout drifted."""
+    if warning is not None:
+        result["parse_warning"] = warning
+    return result
+
+
 def _path_of(href: str) -> str:
     """Href with the query string dropped (fragments kept as-is)."""
     return href.split("?", 1)[0]
@@ -290,16 +315,8 @@ def parse_reports(html: str, filters: Optional[list[str]] = None) -> dict:
     or an expected header has drifted, `reports` comes back empty and
     `parse_warning` names the problem — do not trust such a result.
     """
-    table = _first_table(html)
+    table, columns, warning = _table_layout(html, REPORT_HEADERS)
     rows: list[dict] = []
-    warning: Optional[str] = None
-    columns: Optional[dict[str, int]] = None
-    if table is None:
-        warning = "таблица не найдена"
-    else:
-        columns, missing = _columns(table, REPORT_HEADERS)
-        if columns is None:
-            warning = "нет колонок: " + ", ".join(missing)
     if columns is not None:
         needed = max(columns.values()) + 1
         for tr in table.find_all("tr"):
@@ -337,14 +354,14 @@ def parse_reports(html: str, filters: Optional[list[str]] = None) -> dict:
                     "download_url": download_url,
                 }
             )
-    result = {
-        "count": len(rows),
-        "reports": rows,
-        "filter_options": parse_filter_options(html, filters),
-    }
-    if warning is not None:
-        result["parse_warning"] = warning
-    return result
+    return _with_warning(
+        {
+            "count": len(rows),
+            "reports": rows,
+            "filter_options": parse_filter_options(html, filters),
+        },
+        warning,
+    )
 
 
 REPORT_FORM_RE = re.compile(r"^/inside/professor/reports/(\d+)$")
@@ -486,16 +503,8 @@ def parse_tasks(html: str, filters: Optional[list[str]] = None) -> dict:
     expected header has drifted, `tasks` comes back empty and
     `parse_warning` names the problem — do not trust such a result.
     """
-    table = _first_table(html)
+    table, columns, warning = _table_layout(html, TASK_HEADERS)
     rows: list[dict] = []
-    warning: Optional[str] = None
-    columns: Optional[dict[str, int]] = None
-    if table is None:
-        warning = "таблица не найдена"
-    else:
-        columns, missing = _columns(table, TASK_HEADERS)
-        if columns is None:
-            warning = "нет колонок: " + ", ".join(missing)
     if columns is not None:
         needed = max(columns.values()) + 1
         for tr in table.find_all("tr"):
@@ -528,14 +537,14 @@ def parse_tasks(html: str, filters: Optional[list[str]] = None) -> dict:
                     "updated_at": _cell_text(cells[columns["Дата изменения"]]),
                 }
             )
-    result = {
-        "count": len(rows),
-        "tasks": rows,
-        "filter_options": parse_filter_options(html, filters),
-    }
-    if warning is not None:
-        result["parse_warning"] = warning
-    return result
+    return _with_warning(
+        {
+            "count": len(rows),
+            "tasks": rows,
+            "filter_options": parse_filter_options(html, filters),
+        },
+        warning,
+    )
 
 
 def parse_materials(html: str, filters: Optional[list[str]] = None) -> dict:
@@ -548,16 +557,8 @@ def parse_materials(html: str, filters: Optional[list[str]] = None) -> dict:
     fields; when the table is missing or an expected header has drifted,
     `materials` comes back empty and `parse_warning` names the problem.
     """
-    table = _first_table(html)
+    table, columns, warning = _table_layout(html, MATERIALS_HEADERS)
     rows: list[dict] = []
-    warning: Optional[str] = None
-    columns: Optional[dict[str, int]] = None
-    if table is None:
-        warning = "таблица не найдена"
-    else:
-        columns, missing = _columns(table, MATERIALS_HEADERS)
-        if columns is None:
-            warning = "нет колонок: " + ", ".join(missing)
     if columns is not None:
         needed = max(columns.values()) + 1
         for tr in table.find_all("tr"):
@@ -588,14 +589,14 @@ def parse_materials(html: str, filters: Optional[list[str]] = None) -> dict:
                     "added_at": _cell_text(cells[columns["Дата добавления"]]),
                 }
             )
-    result = {
-        "count": len(rows),
-        "materials": rows,
-        "filter_options": parse_filter_options(html, filters),
-    }
-    if warning is not None:
-        result["parse_warning"] = warning
-    return result
+    return _with_warning(
+        {
+            "count": len(rows),
+            "materials": rows,
+            "filter_options": parse_filter_options(html, filters),
+        },
+        warning,
+    )
 
 
 def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
@@ -611,16 +612,8 @@ def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
     header has drifted, `notices` comes back empty and `parse_warning`
     names the problem.
     """
-    table = _first_table(html)
+    table, columns, warning = _table_layout(html, NOTICE_HEADERS)
     rows: list[dict] = []
-    warning: Optional[str] = None
-    columns: Optional[dict[str, int]] = None
-    if table is None:
-        warning = "таблица не найдена"
-    else:
-        columns, missing = _columns(table, NOTICE_HEADERS)
-        if columns is None:
-            warning = "нет колонок: " + ", ".join(missing)
     if columns is not None:
         needed = max(columns.values()) + 1
         for tr in table.find_all("tr"):
@@ -686,15 +679,15 @@ def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
                     "actions": actions,
                 }
             )
-    result = {
-        "count": len(rows),
-        "notices": rows,
-        "filter_options": parse_filter_options(html, filters),
-        "default_semester": selected_value(html, "semester"),
-    }
-    if warning is not None:
-        result["parse_warning"] = warning
-    return result
+    return _with_warning(
+        {
+            "count": len(rows),
+            "notices": rows,
+            "filter_options": parse_filter_options(html, filters),
+            "default_semester": selected_value(html, "semester"),
+        },
+        warning,
+    )
 
 
 def _pagination_range(soup: BeautifulSoup) -> tuple[int, int]:
@@ -1046,15 +1039,7 @@ def parse_group_grades(html: str) -> dict:
     missing or an anchor header has drifted, `rows` comes back empty and
     `parse_warning` names the problem.
     """
-    table = _first_table(html)
-    warning: Optional[str] = None
-    columns: Optional[dict[str, int]] = None
-    if table is None:
-        warning = "таблица не найдена"
-    else:
-        columns, missing = _columns(table, GROUP_GRADES_HEADERS)
-        if columns is None:
-            warning = "нет колонок: " + ", ".join(missing)
+    table, columns, warning = _table_layout(html, GROUP_GRADES_HEADERS)
 
     group_label = None
     if table is not None:
@@ -1063,9 +1048,8 @@ def parse_group_grades(html: str) -> dict:
             group_label = group_match.group(1)
 
     result: dict = {"group": group_label, "task_columns": [], "rows": []}
-    if warning is not None:
-        result["parse_warning"] = warning
-        return result
+    if columns is None:
+        return _with_warning(result, warning)
 
     headers = [_cell_text(c) for c in table.find("tr").find_all(["th", "td"])]
     first = columns["ФИО"]
@@ -1094,7 +1078,7 @@ def parse_group_grades(html: str) -> dict:
             }
         )
     result["rows"] = out_rows
-    return result
+    return _with_warning(result, warning)
 
 
 def parse_group_info(html: str) -> dict:
