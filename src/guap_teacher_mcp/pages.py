@@ -85,11 +85,60 @@ NOTICE_STORE_ACTION_RE = re.compile(r"^/inside/professor/notice/?$")
 PROFILE_LINK_RE = re.compile(r"^/inside/profile/(\d+)$")
 NOTICE_VIEW_RE = re.compile(r"^/inside/professor/notice/(\d+)/(\d+)$")
 NOTICE_ACTION_RE = re.compile(r"^/inside/professor/notice/(\d+)/(\d+)/(edit|copy|remove)$")
+GROUP_INFO_RE = re.compile(r"^/inside/groups/(\d+)/info$")
 
 MARK_OF_RE = re.compile(r"(\d+)\s+из\s+(\d+)")
 MARK_IN_PARENS_RE = re.compile(r"\((\d+)\)")
 STATUS_PARENS_RE = re.compile(r"\s*\([^)]*\)\s*$")
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+
+# Expected table layouts of the list pages (verified 2026-11; the exact
+# header strings come from the real-page fixtures in tests/test_pages.py).
+# The list parsers read cells through _columns() by these headers and put
+# a `parse_warning` into their result when the layout has drifted.
+REPORT_HEADERS = (
+    "Студент",
+    "Группа",
+    "Задание",
+    "Статус",
+    "Комментарий студента",
+    "Комментарий преподавателя",
+    "Предельная дата загрузки",
+    "Дата загрузки",
+    "Время проверки",
+)
+TASK_HEADERS = (
+    "Действия",
+    "№ в сем",
+    "Дисциплина",
+    "Название",
+    "Тип",
+    "Предельная дата выполнения",
+    "Видимость студенту",
+    "Дата изменения",
+)
+MATERIALS_HEADERS = (
+    "Действия",
+    "Файл/Ссылка",
+    "Дисциплина",
+    "Название",
+    "Группа",
+    "Видимость",
+    "Дата добавления",
+)
+NOTICE_HEADERS = (
+    "№",
+    "Заголовок",
+    "Название дисциплины",
+    "Группа",
+    "Активность",
+    "Описание",
+    "Дата создания",
+    "Время показа c",
+    "Время показа по",
+    "Действия",
+)
+GROUP_GRADES_HEADERS = ("ФИО", "Итого")
 
 
 def _soup(html: str) -> BeautifulSoup:
@@ -147,6 +196,76 @@ def _first_table(html: str) -> Optional[BeautifulSoup]:
     return _soup(html).find("table")
 
 
+def _columns(
+    table, expected: tuple[str, ...]
+) -> tuple[dict[str, int] | None, list[str]]:
+    """Map expected header texts to their cell indexes in the table's first row.
+
+    Returns ({header: index}, []) when every expected header is present,
+    else (None, [missing headers]).
+    """
+    head = table.find("tr")
+    got = [_cell_text(c) for c in head.find_all(["th", "td"])] if head else []
+    if all(h in got for h in expected):
+        return {h: got.index(h) for h in expected}, []
+    return None, [h for h in expected if h not in got]
+
+
+def _table_layout(
+    html: str, expected: tuple[str, ...]
+) -> tuple[Optional[BeautifulSoup], Optional[dict[str, int]], Optional[str]]:
+    """First table, its {header: index} map and a layout-drift warning.
+
+    The warning is None when the table is present and carries every
+    expected header; otherwise the column map is None and the warning
+    names the problem («таблица не найдена» or «нет колонок: …»).
+    """
+    table = _first_table(html)
+    if table is None:
+        return None, None, "таблица не найдена"
+    columns, missing = _columns(table, expected)
+    if columns is None:
+        return table, None, "нет колонок: " + ", ".join(missing)
+    return table, columns, None
+
+
+def _with_warning(result: dict, warning: Optional[str]) -> dict:
+    """Attach `parse_warning` to a parser result when the layout drifted."""
+    if warning is not None:
+        result["parse_warning"] = warning
+    return result
+
+
+def _path_of(href: str) -> str:
+    """Href with the query string dropped (fragments kept as-is)."""
+    return href.split("?", 1)[0]
+
+
+def _link_id(link, pattern: re.Pattern[str]) -> Optional[int]:
+    """Int id `pattern` extracts from the anchor's href (query dropped), or None."""
+    if link is None:
+        return None
+    match = pattern.match(_path_of(link.get("href", "")))
+    return int(match.group(1)) if match else None
+
+
+def _split_status(text: str) -> tuple[str, Optional[int], Optional[int]]:
+    """Split a status cell into (status, mark, max_mark).
+
+    The portal carries marks two ways: «принят 8 из 10» on task cards
+    (status text kept verbatim) and «принят (5)» on grade sheets (the
+    mark is stripped from the text). «принят (30 баллов)» has no
+    parseable mark, so the text is returned as-is with (None, None).
+    """
+    pair = MARK_OF_RE.search(text)
+    if pair:
+        return text, int(pair.group(1)), int(pair.group(2))
+    single = MARK_IN_PARENS_RE.search(text)
+    if single:
+        return MARK_IN_PARENS_RE.sub("", text).strip(), int(single.group(1)), None
+    return text, None, None
+
+
 def parse_filter_options(
     html: str, only: Optional[list[str]] = None
 ) -> dict[str, list[dict[str, str]]]:
@@ -189,13 +308,20 @@ def selected_value(html: str, name: str) -> Optional[str]:
 
 
 def parse_reports(html: str, filters: Optional[list[str]] = None) -> dict:
-    """Parse /inside/professor/reports into rows + filter options."""
-    table = _first_table(html)
+    """Parse /inside/professor/reports into rows + filter options.
+
+    Cells are read by column header (REPORT_HEADERS), so an inserted
+    portal column does not shift the fields. When the table is missing
+    or an expected header has drifted, `reports` comes back empty and
+    `parse_warning` names the problem — do not trust such a result.
+    """
+    table, columns, warning = _table_layout(html, REPORT_HEADERS)
     rows: list[dict] = []
-    if table is not None:
+    if columns is not None:
+        needed = max(columns.values()) + 1
         for tr in table.find_all("tr"):
             cells = tr.find_all("td")
-            if len(cells) < 10:
+            if len(cells) < needed:
                 continue
             report_id: Optional[int] = None
             download_url: Optional[str] = None
@@ -205,34 +331,37 @@ def parse_reports(html: str, filters: Optional[list[str]] = None) -> dict:
                     report_id = int(match.group(1))
                     if match.group(2) == "download":
                         download_url = a["href"]
-            student_link = cells[1].find("a", href=PROFILE_LINK_RE)
-            task_link = cells[3].find("a", href=True)
+            student_link = cells[columns["Студент"]].find("a", href=PROFILE_LINK_RE)
+            task_link = cells[columns["Задание"]].find("a", href=True)
             rows.append(
                 {
                     "report_id": report_id,
-                    "student": _cell_text(cells[1]),
-                    "student_id": (
-                        int(PROFILE_LINK_RE.match(student_link["href"]).group(1))
-                        if student_link
-                        else None
-                    ),
-                    "group": _cell_text(cells[2]),
-                    "task": _cell_text(cells[3]),
+                    "student": _cell_text(cells[columns["Студент"]]),
+                    "student_id": _link_id(student_link, PROFILE_LINK_RE),
+                    "group": _cell_text(cells[columns["Группа"]]),
+                    "task": _cell_text(cells[columns["Задание"]]),
                     "task_url": task_link["href"] if task_link else None,
-                    "status": _cell_text(cells[4]),
-                    "student_comment": _cell_text(cells[5]),
-                    "teacher_comment": _cell_text(cells[6]),
-                    "deadline": _cell_text(cells[7]),
-                    "uploaded_at": _cell_text(cells[8]),
-                    "checked_at": _cell_text(cells[9]),
+                    "status": _cell_text(cells[columns["Статус"]]),
+                    "student_comment": _cell_text(
+                        cells[columns["Комментарий студента"]]
+                    ),
+                    "teacher_comment": _cell_text(
+                        cells[columns["Комментарий преподавателя"]]
+                    ),
+                    "deadline": _cell_text(cells[columns["Предельная дата загрузки"]]),
+                    "uploaded_at": _cell_text(cells[columns["Дата загрузки"]]),
+                    "checked_at": _cell_text(cells[columns["Время проверки"]]),
                     "download_url": download_url,
                 }
             )
-    return {
-        "count": len(rows),
-        "reports": rows,
-        "filter_options": parse_filter_options(html, filters),
-    }
+    return _with_warning(
+        {
+            "count": len(rows),
+            "reports": rows,
+            "filter_options": parse_filter_options(html, filters),
+        },
+        warning,
+    )
 
 
 REPORT_FORM_RE = re.compile(r"^/inside/professor/reports/(\d+)$")
@@ -247,6 +376,18 @@ KNOWN_REPORT_STATUSES: list[dict[str, str]] = [
 ]
 
 
+def _resolve_option(
+    value: str,
+    options: Optional[list[dict[str, str]]],
+    known: list[dict[str, str]],
+) -> Optional[dict[str, str]]:
+    """First option matching `value` as its value or label (case-insensitive)."""
+    for option in options if options else known:
+        if value == option["value"] or value.lower() == option["label"].lower():
+            return option
+    return None
+
+
 def resolve_report_status(
     status: str, options: Optional[list[dict[str, str]]] = None
 ) -> Optional[dict[str, str]]:
@@ -255,10 +396,7 @@ def resolve_report_status(
     `options` defaults to KNOWN_REPORT_STATUSES; pass the parsed form's
     status_options to prefer the page's own list when it has one.
     """
-    for option in options if options else KNOWN_REPORT_STATUSES:
-        if status == option["value"] or status.lower() == option["label"].lower():
-            return option
-    return None
+    return _resolve_option(status, options, KNOWN_REPORT_STATUSES)
 
 
 def resolve_report_mark(
@@ -297,13 +435,7 @@ def resolve_notice_type(
     `options` defaults to KNOWN_NOTICE_TYPES; pass the parsed form's
     selects["type"]["options"] to prefer the page's own list.
     """
-    for option in options if options else KNOWN_NOTICE_TYPES:
-        if (
-            notice_type == option["value"]
-            or notice_type.lower() == option["label"].lower()
-        ):
-            return option
-    return None
+    return _resolve_option(notice_type, options, KNOWN_NOTICE_TYPES)
 
 
 def parse_report_review_form(html: str, report_id: Optional[int] = None) -> dict:
@@ -364,45 +496,55 @@ def parse_h5_card(html: str) -> dict[str, str]:
 
 
 def parse_tasks(html: str, filters: Optional[list[str]] = None) -> dict:
-    """Parse /inside/professor/tasks into rows + filter options."""
-    table = _first_table(html)
+    """Parse /inside/professor/tasks into rows + filter options.
+
+    Cells are read by column header (TASK_HEADERS), so an inserted portal
+    column does not shift the fields. When the table is missing or an
+    expected header has drifted, `tasks` comes back empty and
+    `parse_warning` names the problem — do not trust such a result.
+    """
+    table, columns, warning = _table_layout(html, TASK_HEADERS)
     rows: list[dict] = []
-    if table is not None:
+    if columns is not None:
+        needed = max(columns.values()) + 1
         for tr in table.find_all("tr"):
             cells = tr.find_all("td")
-            if len(cells) < 8:
+            if len(cells) < needed:
                 continue
             task_id: Optional[int] = None
-            for a in cells[0].find_all("a", href=True):
+            for a in cells[columns["Действия"]].find_all("a", href=True):
                 match = TASK_ACTION_RE.match(a["href"])
                 if match:
                     task_id = int(match.group(1))
                     break
-            subject_link = cells[2].find("a", href=SUBJECT_LINK_RE)
-            name_link = cells[3].find("a", href=True)
+            subject_link = cells[columns["Дисциплина"]].find("a", href=SUBJECT_LINK_RE)
+            name_link = cells[columns["Название"]].find("a", href=True)
             rows.append(
                 {
                     "task_id": task_id,
-                    "order": _cell_text(cells[1]),
-                    "subject": _cell_text(cells[2]),
-                    "subject_id": (
-                        int(SUBJECT_LINK_RE.match(subject_link["href"]).group(1))
-                        if subject_link
-                        else None
-                    ),
-                    "name": _cell_text(cells[3]),
+                    "order": _cell_text(cells[columns["№ в сем"]]),
+                    "subject": _cell_text(cells[columns["Дисциплина"]]),
+                    "subject_id": _link_id(subject_link, SUBJECT_LINK_RE),
+                    "name": _cell_text(cells[columns["Название"]]),
                     "task_url": name_link["href"] if name_link else None,
-                    "type": _cell_text(cells[4]),
-                    "deadline": _cell_text(cells[5]),
-                    "visible_to_students": bool(_cell_text(cells[6])),
-                    "updated_at": _cell_text(cells[7]),
+                    "type": _cell_text(cells[columns["Тип"]]),
+                    "deadline": _cell_text(
+                        cells[columns["Предельная дата выполнения"]]
+                    ),
+                    "visible_to_students": bool(
+                        _cell_text(cells[columns["Видимость студенту"]])
+                    ),
+                    "updated_at": _cell_text(cells[columns["Дата изменения"]]),
                 }
             )
-    return {
-        "count": len(rows),
-        "tasks": rows,
-        "filter_options": parse_filter_options(html, filters),
-    }
+    return _with_warning(
+        {
+            "count": len(rows),
+            "tasks": rows,
+            "filter_options": parse_filter_options(html, filters),
+        },
+        warning,
+    )
 
 
 def parse_materials(html: str, filters: Optional[list[str]] = None) -> dict:
@@ -410,48 +552,51 @@ def parse_materials(html: str, filters: Optional[list[str]] = None) -> dict:
 
     Row actions (edit/copy/transfer/remove) live in the first cell; the
     edit link /inside/professor/materials/{sem}/{id}/edit yields
-    material_id and edit_url.
+    material_id and edit_url. Cells are read by column header
+    (MATERIALS_HEADERS), so an inserted portal column does not shift the
+    fields; when the table is missing or an expected header has drifted,
+    `materials` comes back empty and `parse_warning` names the problem.
     """
-    table = _first_table(html)
+    table, columns, warning = _table_layout(html, MATERIALS_HEADERS)
     rows: list[dict] = []
-    if table is not None:
+    if columns is not None:
+        needed = max(columns.values()) + 1
         for tr in table.find_all("tr"):
             cells = tr.find_all("td")
-            if len(cells) < 7:
+            if len(cells) < needed:
                 continue
             material_id: Optional[int] = None
             edit_url: Optional[str] = None
-            for a in cells[0].find_all("a", href=True):
-                edit_match = MATERIAL_EDIT_RE.match(a["href"].split("?", 1)[0])
+            for a in cells[columns["Действия"]].find_all("a", href=True):
+                edit_match = MATERIAL_EDIT_RE.match(_path_of(a["href"]))
                 if edit_match:
                     material_id = int(edit_match.group(2))
                     edit_url = a["href"]
                     break
-            file_link = cells[1].find("a", href=True)
-            subject_link = cells[2].find("a", href=SUBJECT_LINK_RE)
+            file_link = cells[columns["Файл/Ссылка"]].find("a", href=True)
+            subject_link = cells[columns["Дисциплина"]].find("a", href=SUBJECT_LINK_RE)
             rows.append(
                 {
                     "material_id": material_id,
                     "edit_url": edit_url,
-                    "name": _cell_text(cells[3]),
-                    "file_text": _cell_text(cells[1]),
+                    "name": _cell_text(cells[columns["Название"]]),
+                    "file_text": _cell_text(cells[columns["Файл/Ссылка"]]),
                     "file_url": file_link["href"] if file_link else None,
-                    "subject": _cell_text(cells[2]),
-                    "subject_id": (
-                        int(SUBJECT_LINK_RE.match(subject_link["href"]).group(1))
-                        if subject_link
-                        else None
-                    ),
-                    "groups": _cell_text(cells[4]),
-                    "visible": bool(_cell_text(cells[5])),
-                    "added_at": _cell_text(cells[6]),
+                    "subject": _cell_text(cells[columns["Дисциплина"]]),
+                    "subject_id": _link_id(subject_link, SUBJECT_LINK_RE),
+                    "groups": _cell_text(cells[columns["Группа"]]),
+                    "visible": bool(_cell_text(cells[columns["Видимость"]])),
+                    "added_at": _cell_text(cells[columns["Дата добавления"]]),
                 }
             )
-    return {
-        "count": len(rows),
-        "materials": rows,
-        "filter_options": parse_filter_options(html, filters),
-    }
+    return _with_warning(
+        {
+            "count": len(rows),
+            "materials": rows,
+            "filter_options": parse_filter_options(html, filters),
+        },
+        warning,
+    )
 
 
 def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
@@ -461,14 +606,19 @@ def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
     Описание, Дата создания, Время показа c/по, Действия. The activity cell
     carries only a tooltip icon, so the icon's title ("Активно"/"Не
     активно") is used; the description cell is truncated on the portal, so
-    the span's title attribute (the full text) is preferred.
+    the span's title attribute (the full text) is preferred. Cells are
+    read by column header (NOTICE_HEADERS), so an inserted portal column
+    does not shift the fields; when the table is missing or an expected
+    header has drifted, `notices` comes back empty and `parse_warning`
+    names the problem.
     """
-    table = _first_table(html)
+    table, columns, warning = _table_layout(html, NOTICE_HEADERS)
     rows: list[dict] = []
-    if table is not None:
+    if columns is not None:
+        needed = max(columns.values()) + 1
         for tr in table.find_all("tr"):
             cells = tr.find_all("td")
-            if len(cells) < 10:
+            if len(cells) < needed:
                 continue
             notice_id: Optional[int] = None
             actions: dict[str, Optional[str]] = {
@@ -477,8 +627,8 @@ def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
                 "copy": None,
                 "remove": None,
             }
-            for a in cells[9].find_all("a", href=True):
-                href = a["href"].split("?", 1)[0]
+            for a in cells[columns["Действия"]].find_all("a", href=True):
+                href = _path_of(a["href"])
                 action_match = NOTICE_ACTION_RE.match(href)
                 view_match = NOTICE_VIEW_RE.match(href)
                 if action_match:
@@ -488,10 +638,12 @@ def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
                     notice_id = int(view_match.group(1))
                     actions["view"] = href
 
-            subject_link = cells[2].find("a", href=SUBJECT_LINK_RE)
+            subject_link = cells[columns["Название дисциплины"]].find(
+                "a", href=SUBJECT_LINK_RE
+            )
             groups: list[dict] = []
-            for a in cells[3].find_all("a", href=True):
-                info_match = GROUP_INFO_RE.match(a["href"].split("?", 1)[0])
+            for a in cells[columns["Группа"]].find_all("a", href=True):
+                info_match = GROUP_INFO_RE.match(_path_of(a["href"]))
                 if info_match:
                     groups.append(
                         {
@@ -500,43 +652,42 @@ def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
                         }
                     )
 
-            activity_icon = cells[4].find(title=True)
+            activity_icon = cells[columns["Активность"]].find(title=True)
             active = (
                 activity_icon["title"].strip()
                 if activity_icon and activity_icon.get("title")
-                else (_cell_text(cells[4]) or None)
+                else (_cell_text(cells[columns["Активность"]]) or None)
             )
-            descr_span = cells[5].find("span", title=True)
+            descr_span = cells[columns["Описание"]].find("span", title=True)
             description = (
                 descr_span["title"].strip()
                 if descr_span and descr_span.get("title")
-                else _cell_text(cells[5])
+                else _cell_text(cells[columns["Описание"]])
             )
             rows.append(
                 {
                     "notice_id": notice_id,
-                    "title": _cell_text(cells[1]),
-                    "subject": _cell_text(cells[2]),
-                    "subject_id": (
-                        int(SUBJECT_LINK_RE.match(subject_link["href"]).group(1))
-                        if subject_link
-                        else None
-                    ),
+                    "title": _cell_text(cells[columns["Заголовок"]]),
+                    "subject": _cell_text(cells[columns["Название дисциплины"]]),
+                    "subject_id": _link_id(subject_link, SUBJECT_LINK_RE),
                     "groups": groups,
                     "active": active,
                     "description": description,
-                    "created_at": _cell_text(cells[6]),
-                    "show_from": _cell_text(cells[7]),
-                    "show_until": _cell_text(cells[8]),
+                    "created_at": _cell_text(cells[columns["Дата создания"]]),
+                    "show_from": _cell_text(cells[columns["Время показа c"]]),
+                    "show_until": _cell_text(cells[columns["Время показа по"]]),
                     "actions": actions,
                 }
             )
-    return {
-        "count": len(rows),
-        "notices": rows,
-        "filter_options": parse_filter_options(html, filters),
-        "default_semester": selected_value(html, "semester"),
-    }
+    return _with_warning(
+        {
+            "count": len(rows),
+            "notices": rows,
+            "filter_options": parse_filter_options(html, filters),
+            "default_semester": selected_value(html, "semester"),
+        },
+        warning,
+    )
 
 
 def _pagination_range(soup: BeautifulSoup) -> tuple[int, int]:
@@ -654,7 +805,7 @@ def parse_task_assignment_file(html: str) -> Optional[str]:
     matching link with its query string stripped, or None.
     """
     for anchor in _soup(html).find_all("a", href=True):
-        href = anchor["href"].split("?", 1)[0]
+        href = _path_of(anchor["href"])
         if TASK_FILE_RE.match(href):
             return href
     return None
@@ -679,7 +830,7 @@ def parse_task_card(html: str) -> dict:
     manage: dict[str, Optional[str]] = {"edit_url": None, "remove_url": None}
 
     for anchor in soup.find_all("a", href=True):
-        href = anchor["href"].split("?", 1)[0]
+        href = _path_of(anchor["href"])
         subject_match = SUBJECT_LINK_RE.match(href)
         if subject_match and subject_id is None:
             subject_id = int(subject_match.group(1))
@@ -728,12 +879,11 @@ def _parse_task_reports_table(table) -> list[dict]:
         if len(cells) < 7:
             continue
         student_link = cells[0].find("a", href=PROFILE_LINK_RE)
-        status_text = _cell_text(cells[1])
-        mark_match = MARK_OF_RE.search(status_text)
+        status, mark, max_mark = _split_status(_cell_text(cells[1]))
         report_id: Optional[int] = None
         download_url: Optional[str] = None
         for anchor in cells[6].find_all("a", href=True):
-            action_match = REPORT_ACTION_RE.match(anchor["href"].split("?", 1)[0])
+            action_match = REPORT_ACTION_RE.match(_path_of(anchor["href"]))
             if action_match:
                 report_id = int(action_match.group(1))
                 if action_match.group(2) == "download":
@@ -741,15 +891,11 @@ def _parse_task_reports_table(table) -> list[dict]:
         rows.append(
             {
                 "student": _cell_text(cells[0]),
-                "student_id": (
-                    int(PROFILE_LINK_RE.match(student_link["href"]).group(1))
-                    if student_link
-                    else None
-                ),
+                "student_id": _link_id(student_link, PROFILE_LINK_RE),
                 "report_id": report_id,
-                "status": status_text,
-                "mark": int(mark_match.group(1)) if mark_match else None,
-                "max_mark": int(mark_match.group(2)) if mark_match else None,
+                "status": status,
+                "mark": mark,
+                "max_mark": max_mark,
                 "uploaded_at": _cell_text(cells[2]),
                 "checked_at": _cell_text(cells[3]),
                 "student_comment": _cell_text(cells[4]),
@@ -774,7 +920,7 @@ def _parse_task_students_table(table) -> list[dict]:
             continue
         create_link = None
         for anchor in tr.find_all("a", href=True):
-            create_match = REPORT_CREATE_RE.match(anchor["href"].split("?", 1)[0])
+            create_match = REPORT_CREATE_RE.match(_path_of(anchor["href"]))
             if create_match:
                 create_link = create_match
                 break
@@ -870,7 +1016,7 @@ def parse_notice_card(html: str, notice_id: Optional[int] = None) -> dict:
         "remove_url": None,
     }
     for anchor in soup.find_all("a", href=True):
-        href = anchor["href"].split("?", 1)[0]
+        href = _path_of(anchor["href"])
         action_match = NOTICE_ACTION_RE.match(href)
         if action_match and (
             notice_id is None or int(action_match.group(1)) == notice_id
@@ -888,48 +1034,51 @@ def parse_group_grades(html: str) -> dict:
     """Parse the "Список группы" grade sheet (GET /inside/groups/{s}/{g}).
 
     One table: ФИО | one column per task ("принят (N)") | Итого ("N из M").
+    Task columns are the headers between the ФИО and Итого anchors, so an
+    appended portal column cannot shift name or total. When the table is
+    missing or an anchor header has drifted, `rows` comes back empty and
+    `parse_warning` names the problem.
     """
-    table = _first_table(html)
-    rows = table.find_all("tr") if table is not None else []
-    headers = [_cell_text(c) for c in rows[0].find_all(["th", "td"])] if rows else []
-    task_columns = headers[1:-1] if len(headers) >= 3 else []
-
-    out_rows: list[dict] = []
-    for tr in rows[1:]:
-        cells = tr.find_all("td")
-        if len(cells) < 3:
-            continue
-        marks = []
-        for cell, task in zip(cells[1 : 1 + len(task_columns)], task_columns):
-            text = _cell_text(cell)
-            mark_match = MARK_IN_PARENS_RE.search(text)
-            marks.append(
-                {
-                    "task": task,
-                    "status": MARK_IN_PARENS_RE.sub("", text).strip() or None,
-                    "mark": int(mark_match.group(1)) if mark_match else None,
-                }
-            )
-        total_match = MARK_OF_RE.search(_cell_text(cells[-1]))
-        out_rows.append(
-            {
-                "name": _cell_text(cells[0]),
-                "marks": marks,
-                "total_mark": int(total_match.group(1)) if total_match else None,
-                "total_max": int(total_match.group(2)) if total_match else None,
-            }
-        )
+    table, columns, warning = _table_layout(html, GROUP_GRADES_HEADERS)
 
     group_label = None
     if table is not None:
         group_match = re.search(r"Группа\s+(\S+)", _soup(html).get_text(" ", strip=True))
         if group_match:
             group_label = group_match.group(1)
-    return {
-        "group": group_label,
-        "task_columns": task_columns,
-        "rows": out_rows,
-    }
+
+    result: dict = {"group": group_label, "task_columns": [], "rows": []}
+    if columns is None:
+        return _with_warning(result, warning)
+
+    headers = [_cell_text(c) for c in table.find("tr").find_all(["th", "td"])]
+    first = columns["ФИО"]
+    last = columns["Итого"]
+    task_columns = headers[first + 1 : last]
+    result["task_columns"] = task_columns
+
+    out_rows: list[dict] = []
+    for tr in table.find_all("tr")[1:]:
+        cells = tr.find_all("td")
+        if len(cells) < last + 1:
+            continue
+        marks = []
+        # the cell slice and the header slice are the same length by
+        # construction (both span first+1..last)
+        for cell, task in zip(cells[first + 1 : last], task_columns, strict=True):
+            status, mark, _ = _split_status(_cell_text(cell))
+            marks.append({"task": task, "status": status or None, "mark": mark})
+        total_match = MARK_OF_RE.search(_cell_text(cells[last]))
+        out_rows.append(
+            {
+                "name": _cell_text(cells[first]),
+                "marks": marks,
+                "total_mark": int(total_match.group(1)) if total_match else None,
+                "total_max": int(total_match.group(2)) if total_match else None,
+            }
+        )
+    result["rows"] = out_rows
+    return _with_warning(result, warning)
 
 
 def parse_group_info(html: str) -> dict:
@@ -962,14 +1111,6 @@ def parse_group_info(html: str) -> dict:
             cells = tr.find_all("td")
             if len(cells) < 5:
                 continue
-            student_id: Optional[int] = None
-            student_link = cells[1].find("a", href=True)
-            if student_link is not None:
-                profile_match = PROFILE_LINK_RE.match(
-                    student_link["href"].split("?", 1)[0]
-                )
-                if profile_match:
-                    student_id = int(profile_match.group(1))
             num_text = _cell_text(cells[0])
             students.append(
                 {
@@ -978,13 +1119,12 @@ def parse_group_info(html: str) -> dict:
                     "status": _cell_text(cells[2]),
                     "student_card": _cell_text(cells[3]),
                     "avg_mark": _cell_text(cells[4]),
-                    "student_id": student_id,
+                    "student_id": _link_id(
+                        cells[1].find("a", href=True), PROFILE_LINK_RE
+                    ),
                 }
             )
     return {"group": group_label, "students": students}
-
-
-GROUP_INFO_RE = re.compile(r"^/inside/groups/(\d+)/info$")
 
 
 def parse_subject_groups(html: str, subject_id: int) -> list[dict]:
@@ -1000,7 +1140,7 @@ def parse_subject_groups(html: str, subject_id: int) -> list[dict]:
     soup = _soup(html)
     names: dict[int, str] = {}
     for anchor in soup.find_all("a", href=True):
-        info_match = GROUP_INFO_RE.match(anchor["href"].split("?", 1)[0])
+        info_match = GROUP_INFO_RE.match(_path_of(anchor["href"]))
         if info_match:
             names.setdefault(
                 int(info_match.group(1)), anchor.get_text(" ", strip=True)
@@ -1025,14 +1165,14 @@ def parse_subject_groups(html: str, subject_id: int) -> list[dict]:
     # Grade-sheet links win: on classic cards they carry the same gid
     # as the info link next to it.
     for anchor in soup.find_all("a", href=True):
-        href = anchor["href"].split("?", 1)[0]
+        href = _path_of(anchor["href"])
         print_match = print_re.match(href)
         if print_match:
             _append(int(print_match.group(1)), href)
     # Fallback for cards without grade-sheet links (e.g. ИТ-модули):
     # the info link alone identifies the group.
     for anchor in soup.find_all("a", href=True):
-        info_match = GROUP_INFO_RE.match(anchor["href"].split("?", 1)[0])
+        info_match = GROUP_INFO_RE.match(_path_of(anchor["href"]))
         if info_match:
             _append(int(info_match.group(1)), None)
     return sorted(groups, key=lambda g: g["name"] or "")
@@ -1057,7 +1197,7 @@ def parse_form_fields(html: str, action_re: re.Pattern[str]) -> dict:
     """
     form = None
     for candidate in _soup(html).find_all("form", action=True):
-        if action_re.match(candidate["action"].split("?", 1)[0]):
+        if action_re.match(_path_of(candidate["action"])):
             form = candidate
             break
     if form is None:
@@ -1080,9 +1220,19 @@ def parse_form_fields(html: str, action_re: re.Pattern[str]) -> dict:
                 for option in node.find_all("option", selected=True)
             ]
             multiple = node.get("multiple") is not None
+            if multiple:
+                chosen = selected
+            elif selected:
+                chosen = selected[0]
+            else:
+                # A single select without a marked option submits its first
+                # option (browser behaviour, same as selected_value) — a
+                # None here would drop the field from the POST entirely.
+                first = node.find("option")
+                chosen = first.get("value", "") if first else None
             selects[name] = {
                 "multiple": multiple,
-                "selected": selected if multiple else (selected[0] if selected else None),
+                "selected": chosen,
                 "options": [
                     {"value": o.get("value", ""), "label": _cell_text(o)}
                     for o in node.find_all("option")

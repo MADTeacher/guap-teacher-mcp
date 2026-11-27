@@ -1086,8 +1086,8 @@ def test_parse_form_fields_notice_create() -> None:
     assert values["upload-deleted"] == ""
     assert values["idepc[]"] == []
     assert values["grid[]"] == []
-    # no option is preselected -> nothing to replay for the type
-    assert values["type"] is None
+    # no option is preselected -> the first option is what gets submitted
+    assert values["type"] == "info"
     assert data["selects"]["type"]["options"] == [
         {"value": "info", "label": "Информация"},
         {"value": "danger", "label": "Важное"},
