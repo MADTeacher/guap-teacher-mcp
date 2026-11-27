@@ -1128,8 +1128,14 @@ async def create_notice(
         if notice_type is None:
             # The parser already mirrors the browser: a select with no
             # marked option carries its first option in form["values"].
-            type_value = form["values"].get("type", "")
-            type_reported: object = type_value
+            # A form without the select at all falls back to the first
+            # known option — never post an empty type.
+            options = type_options or pages.KNOWN_NOTICE_TYPES
+            type_value = form["values"].get("type") or options[0]["value"]
+            type_reported = next(
+                (o for o in options if o["value"] == type_value),
+                {"value": type_value, "label": type_value},
+            )
         else:
             resolved_type = pages.resolve_notice_type(notice_type, type_options)
             if resolved_type is None:
