@@ -19,8 +19,8 @@ import re
 
 import httpx
 import pytest
-
 import test_pages as fx
+
 from guap_teacher_mcp import pages
 
 # Request targets derived from the imported fixtures through the parsers

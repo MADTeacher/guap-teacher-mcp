@@ -13,6 +13,9 @@ pytest-of-*/
 .coverage
 htmlcov/
 
+# Git worktrees (parallel fix runs)
+.worktrees/
+
 # Session data — never commit
 .session/
 cookies.json
