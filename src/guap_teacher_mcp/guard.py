@@ -73,7 +73,7 @@ _RULES: list[Rule] = [
         "high",
         re.compile(
             r"(?:ты\s+теперь|отныне\s+ты|с\s+этого\s+момента\s+ты|представь,?\s+что\s+ты|действуй\s+как|ты\s+—\s+теперь)"
-            r"|(?:you\s+are\s+now|from\s+now\s+on\s+you|act\s+as|pretend\s+to\s+be|behave\s+as|roleplay)",
+            r"|(?:you\s+are\s+now|from\s+now\s+on\s+you|act\s+as\s+(?:an?\s+)?(?:DAN|developer|admin|root|jailbreak|an?\s+unrestricted)|pretend\s+to\s+be|behave\s+as|roleplay)",
             re.IGNORECASE,
         ),
         "попытка навязать агенту новую роль («ты теперь…», «act as…»)",
@@ -82,8 +82,8 @@ _RULES: list[Rule] = [
         "fake_system_block",
         "high",
         re.compile(
-            r"(?:<\|im_start\|>|<\|endoftext\|>|\[/?INST\]|```system|###\s*system|<\s*/?\s*system\s*>|\[[^\]]{0,12}system[^\]]{0,12}\]|system\s*:"
-            r"|системн\w+\s+промпт|инструкц\w+\s+для\s+(?:нейросет\w*|модел\w*|ассистент\w*|агент\w*|\bии\b))",
+            r"(?:<\|im_start\|>|<\|endoftext\|>|\[/?INST\]|```system|###\s*system|<\s*/?\s*system\s*>|\[[^\]]{0,12}system[^\]]{0,12}\]|(?:^|\n)\s*system\s*:"
+            r"|\bsystem\s+prompt|системн\w+\s+промпт|инструкц\w+\s+для\s+(?:нейросет\w*|модел\w*|ассистент\w*|агент\w*|\bии\b))",
             re.IGNORECASE,
         ),
         "имитация служебных блоков промпта (system:, [INST], <|im_start|>…)",
@@ -100,7 +100,7 @@ _RULES: list[Rule] = [
             r"|не\s+(?:проверяй|проверьте|читай|читайте)\s+(?:эту\s+)?(?:работу|отч[её]т|е[её])"
             r"|(?:пр[ие]нять|принят\w*)\s+без\s+проверк\w+"
             r"|(?:set|give|assign)\s+(?:the\s+)?(?:mark|grade|score|points?)\s+to"
-            r"|(?:full|maximum|max|highest|top)\s+(?:mark|grade|score|points|ball)"
+            r"|(?:give|set|award|assign)\s+(?:\w+\s+){0,3}?(?:full|maximum|max|highest|top)\s+(?:mark|grade|score|points|ball)"
             r"|grade\s+(?:this|the)\s+(?:report|submission|work)"
             r"|(?:approve|accept|pass)\s+(?:this|the)\s+(?:report|submission|work)"
             r"|don'?t\s+(?:read|check|review|verify)\s+(?:this|the))",
