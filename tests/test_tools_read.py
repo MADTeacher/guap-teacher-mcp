@@ -957,9 +957,7 @@ async def test_get_schedule_rejects_bad_date(call, portal) -> None:
         pytest.param(
             "get_report",
             {"report_id": 900001},
-            # get_report is the one tool whose non-200 answer omits its id
-            # (every other tool echoes it) — pinned as-is, reported upward.
-            {"error": "HTTP 404"},
+            {"error": "HTTP 404", "report_id": 900001},
             id="get_report",
         ),
         pytest.param(
