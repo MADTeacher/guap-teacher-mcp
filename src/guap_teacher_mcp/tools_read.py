@@ -205,7 +205,7 @@ def get_report(report_id: int) -> str:
     with common._authed_client() as client:
         response = client.authenticated_get(f"/inside/professor/reports/{report_id}/edit")
     if response.status_code != 200:
-        return common._dump({"error": f"HTTP {response.status_code}"})
+        return common._dump({"error": f"HTTP {response.status_code}", "report_id": report_id})
     form = pages.parse_report_review_form(response.text, report_id)
     fields: dict[str, object] = form["fields"]
     soup = BeautifulSoup(response.text, "html.parser")
