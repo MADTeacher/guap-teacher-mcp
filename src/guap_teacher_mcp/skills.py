@@ -15,10 +15,11 @@ resolved skills into an MCPServer instance as ``skill://`` resources:
 - ``skill://index`` — catalog of the available skills;
 - ``skill://<name>`` — the SKILL.md content of the skill (text/markdown).
 
-The name ``index`` is reserved for the catalog. Note that ZCode itself does
-not (yet) discover skills over MCP — for ZCode availability a thin stub is
-kept in ``.zcode/skills/<name>/SKILL.md`` pointing here; the server-side
-resources serve any MCP client that speaks `resources/list`/`resources/read`.
+The name ``index`` is reserved for the catalog. Harnesses that do not
+(yet) discover skills over MCP (ZCode among them) read the personal
+copies in ``~/.agents/skills`` from disk instead (``guap-teacher init``
+seeds them); the server-side resources serve any MCP client that speaks
+`resources/list`/`resources/read`.
 """
 
 from __future__ import annotations

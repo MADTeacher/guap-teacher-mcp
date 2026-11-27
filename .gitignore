@@ -32,9 +32,8 @@ session.json
 *.rej
 .agents-artifacts
 
-# Local ZCode state (skills stubs under .zcode/skills/ ARE tracked)
-.zcode/config.json
-.zcode/plans/
+# Local ZCode state (config.json, plans/)
+.zcode
 
 # OS junk
 Thumbs.db

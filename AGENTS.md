@@ -65,9 +65,6 @@ src/guap_teacher_mcp/
                #   и skill:// ресурсы; main() запускает create_server().run();
                #   импорт модуля ничего не строит и не читает домашний каталог
 skills/        # канонические агентские навыки: skills/<имя>/SKILL.md
-.zcode/skills/ # стабы для локального обнаружения навыков в ZCode
-guap-teacher/  # плагин ZCode (манифест .zcode-plugin/ + onboarding README);
-               #   marketplace.json в корне репозитория = локальный маркетплейс
 tests/         # только офлайн-тесты (без сети!); данные в фикстурах —
                #   синтетические, следит tests/test_fixture_hygiene.py;
                #   тесты инструментов идут через офлайн-харнесс
