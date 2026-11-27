@@ -12,17 +12,15 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import json
 import threading
 import time
 
 import httpx
 import pytest
 import test_pages as fx
-from fake_portal import FakeClient
-from guap_teacher_mcp import server
 from mcp.server.mcpserver.exceptions import ToolError
 
+from guap_teacher_mcp import server
 
 # --- F11: the event loop must keep breathing --------------------------------
 
@@ -117,3 +115,84 @@ def test_portal_access_is_serialized(portal) -> None:
     assert failures == []
     assert len(portal.calls) == 2  # both tools actually reached the fake
     assert state["max_active"] == 1  # never two requests at once
+
+
+# --- F12: no pre-flight request, one client per process ---------------------
+
+
+@pytest.mark.asyncio
+async def test_tool_call_makes_no_preflight_request(call, portal) -> None:
+    # The session is judged on the page response itself (F12): an ordinary
+    # tool call must not spend a probe request on /inside/profile first.
+    portal.routes["/inside/professor/reports"] = httpx.Response(
+        200, text=fx.REPORTS_HTML
+    )
+    result = await call("list_reports", semester="28")
+    assert result["count"] == 1  # the answer is intact
+    assert portal.check_session_calls == 0  # no pre-flight probe
+    assert [c["method"] for c in portal.calls] == ["GET"]  # one request total
+
+
+@pytest.mark.asyncio
+async def test_lost_session_on_response_reaches_the_model(call, portal) -> None:
+    # A page answer that smells like a logged-out session — a redirect out
+    # of the cabinet, or the SSO login form served as 200 — reaches the
+    # model as ToolError naming authenticate (F10/F12), not as an
+    # {"error": ...} payload that hides the fix.
+    portal.routes["/inside/professor/tasks"] = httpx.Response(
+        302, headers={"location": "https://sso.guap.ru/oauth2/auth"}
+    )
+    with pytest.raises(ToolError, match="authenticate"):
+        await call("list_tasks")
+
+    portal.routes["/inside/professor/tasks"] = httpx.Response(
+        200, text='<html><body><form class="kc-form-login"></form></body></html>'
+    )
+    with pytest.raises(ToolError, match="authenticate"):
+        await call("list_tasks")
+
+
+@pytest.mark.asyncio
+async def test_in_portal_redirect_is_not_session_loss(call, portal) -> None:
+    # A redirect that stays inside the cabinet is data, not session loss:
+    # get_page reports status/redirect and nothing raises.
+    portal.routes["/inside/professor/tasks"] = httpx.Response(
+        302, headers={"location": "/inside/professor/tasks?page=2"}
+    )
+    result = await call("get_page", path="/inside/professor/tasks")
+    assert result["status"] == 302
+    assert result["redirect"] == "/inside/professor/tasks?page=2"
+    assert "text" not in result  # nothing was parsed from the redirect stub
+
+
+def test_shared_client_is_reused_and_rebuilt_on_new_cookie(monkeypatch) -> None:
+    # One GuapClient per process (F12): while the stored cookie string is
+    # unchanged the shared client is reused; a new cookie closes the old
+    # client and builds a fresh one. Every access runs under the lock.
+    made: list[str] = []
+
+    class CountingClient:
+        def __init__(self, cookie: str) -> None:
+            made.append(cookie)
+
+        def close(self) -> None:
+            pass
+
+    cookies = iter(["PHPSESSID=first", "PHPSESSID=first", "PHPSESSID=second"])
+    monkeypatch.setattr(server, "load_cookie_string", lambda: next(cookies))
+    monkeypatch.setattr(server, "GuapClient", CountingClient)
+    monkeypatch.setattr(server, "_shared_client_obj", None)
+    monkeypatch.setattr(server, "_shared_client_cookie", None)
+    try:
+        with server._portal_lock:
+            first = server._shared_client()
+            second = server._shared_client()  # same cookie: reused
+            assert first is second
+            assert made == ["PHPSESSID=first"]
+            third = server._shared_client()  # new cookie: rebuilt
+    finally:
+        # Never leak a stub client into other tests.
+        server._shared_client_obj = None
+        server._shared_client_cookie = None
+    assert third is not second
+    assert made == ["PHPSESSID=first", "PHPSESSID=second"]

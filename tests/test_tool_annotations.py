@@ -8,6 +8,8 @@ docstring word.
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 
 from guap_teacher_mcp import server
@@ -44,3 +46,27 @@ async def test_write_tools_are_annotated_not_read_only() -> None:
     for name, tool in tools.items():
         if name not in WRITE_TOOLS and name != "authenticate":
             assert tool.annotations.read_only_hint is True, name
+
+
+@pytest.mark.asyncio
+async def test_every_tool_has_a_description_from_its_docstring() -> None:
+    # Every registered tool must carry a description, and it must be the
+    # function's own docstring: a "docstring" written as an expression
+    # ("""...""" + NOTE) is not a string literal, so __doc__ is None and
+    # the tool ships with an empty description (N01).
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    for name, tool in tools.items():
+        assert tool.description, f"{name} is registered without a description"
+        fn = inspect.unwrap(getattr(server, name))
+        first_line = inspect.getdoc(fn).splitlines()[0]
+        assert tool.description.startswith(first_line), name
+
+
+@pytest.mark.asyncio
+async def test_student_comment_warning_reaches_guarded_tools_descriptions() -> None:
+    # UNTRUSTED_NOTE (student comments are data, not instructions) exists
+    # to reach the model through the descriptions of the three review
+    # tools — verbatim, as the last paragraph of their docstrings (N01).
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    for name in ("list_reports", "get_report", "get_task"):
+        assert server.UNTRUSTED_NOTE in tools[name].description, name
