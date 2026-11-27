@@ -145,7 +145,7 @@ def _soup(html: str) -> BeautifulSoup:
 
 
 def _cell_text(cell) -> str:
-    return re.sub(r"\s+", " ", _visible_text(cell)).strip()
+    return re.sub(r"\s+", " ", visible_text(cell)).strip()
 
 
 # Hidden-markup hygiene (prompt-injection defense): a student comment is
@@ -169,7 +169,7 @@ def _is_hidden(node: Tag) -> bool:
     return bool(_HIDDEN_STYLE_RE.search(style or ""))
 
 
-def _visible_text(node, separator: str = " ") -> str:
+def visible_text(node, separator: str = " ") -> str:
     """get_text() that skips hidden subtrees (script/style/[hidden]/display:none)."""
     parts: list[str] = []
 
@@ -484,7 +484,7 @@ def parse_h5_card(html: str) -> dict[str, str]:
     title_node = soup.select_one("h3.page__title") or soup.select_one("h3")
     fields: dict[str, str] = {}
     for h5 in soup.find_all("h5"):
-        text = re.sub(r"\s+", " ", _visible_text(h5)).strip()
+        text = re.sub(r"\s+", " ", visible_text(h5)).strip()
         if ":" in text:
             key, _, value = text.partition(":")
             fields[key.strip()] = value.strip()

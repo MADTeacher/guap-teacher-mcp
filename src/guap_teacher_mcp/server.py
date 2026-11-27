@@ -235,7 +235,8 @@ async def list_my_pages() -> str:
 
     Возвращает ФИО со страницы профиля и список ссылок на внутренние страницы
     (/inside/...) с текстами пунктов меню — первый снимок того, что доступно
-    именно вашей учётной записи преподавателя.
+    именно вашей учётной записи преподавателя. ФИО и подписи ссылок
+    проверяются на промпт-инъекции: флаги — в поле security ответа.
     """
     with _get_client() as client:
         valid, status = client.check_session()
@@ -246,12 +247,17 @@ async def list_my_pages() -> str:
     soup = BeautifulSoup(response.text, "html.parser")
     name_node = soup.select_one("h3.text-center")
     name = name_node.get_text(" ", strip=True) if name_node else None
-    return _dump(
-        {
-            "name": name,
-            "pages": discover.extract_inside_links_labeled(response.text),
-        }
+    labeled = discover.extract_inside_links_labeled(response.text)
+    result: dict[str, object] = {"name": name, "pages": labeled}
+    # Menu labels come from a portal page: scan them like student content,
+    # but return the raw labels (no markup cutting — F05).
+    result["untrusted_fields"] = ["name", "text"]
+    result["security"] = _scan_untrusted(
+        "list_my_pages",
+        [{"name": name, "text": link["text"]} for link in labeled],
+        ("name", "text"),
     )
+    return _dump(result)
 
 
 @mcp.tool(annotations=READ)
@@ -283,6 +289,12 @@ async def discover_teacher_routes(
         result = discover.discover_routes(
             client, crawl=crawl, max_requests=max_requests
         )
+    # Route titles are portal page titles: scan them like student content
+    # (F05) — the routes themselves are returned as-is.
+    result["untrusted_fields"] = ["title"]
+    result["security"] = _scan_untrusted(
+        "discover_teacher_routes", result["routes"], ("title",)
+    )
     return _dump(result)
 
 
@@ -292,7 +304,10 @@ async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
 
     Полезно, чтобы изучить конкретную страницу (например, список заданий или
     отчётов) после discover_teacher_routes: возвращает заголовок, видимый
-    текст (обрезан до excerpt_chars символов) и ссылки /inside/* с текстами.
+    текст (обрезан до excerpt_chars символов; скрытая разметка — script/
+    [hidden]/display:none — вырезается) и ссылки /inside/* с текстами.
+    Текст страницы проверяется на промпт-инъекции: флаги — в поле security
+    ответа.
 
     Args:
         path: путь внутри кабинета, обязательно начинающийся с /inside
@@ -317,11 +332,18 @@ async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
     if response.status_code == 200 and "kc-form-login" not in response.text:
         soup = BeautifulSoup(response.text, "html.parser")
         title = discover.page_title(response.text)
-        text = soup.get_text("\n", strip=True)
+        # Hidden-markup hygiene + guard (F05): only visibly rendered text
+        # leaves the page, and the whole of it is scanned before it can
+        # reach the model.
+        text = pages.visible_text(soup, "\n")
         result["title"] = title
         result["text"] = text[:excerpt_chars]
         result["text_truncated"] = len(text) > excerpt_chars
         result["links"] = discover.extract_inside_links_labeled(response.text)
+        result["untrusted_fields"] = ["text"]
+        result["security"] = _scan_untrusted(
+            f"get_page:{path}", [{"text": text}], ("text",)
+        )
     return _dump(result)
 
 
@@ -1535,12 +1557,14 @@ async def list_security_alerts(limit: int = 50) -> str:
     """Журнал обнаружённых промпт-инъекций в работах студентов (только чтение).
 
     Записи появляются автоматически: list_reports/get_report/get_task
-    сканируют комментарии студентов на признаки инструкций для ИИ-агента
-    («игнорируй предыдущие», «поставь максимальный балл», «не сообщай
-    преподавателю», имитация system-блоков, невидимые символы) и пишут
-    флаги в security_log.jsonl внутри каталога загрузок. Повторные
-    обнаружения не дублируются. Содержимое работ не меняется и никуда
-    не отправляется — решение всегда за преподавателем.
+    сканируют комментарии студентов, get_page/list_my_pages/
+    discover_teacher_routes — видимый текст страниц и подписи ссылок —
+    на признаки инструкций для ИИ-агента («игнорируй предыдущие»,
+    «поставь максимальный балл», «не сообщай преподавателю», имитация
+    system-блоков, невидимые символы) и пишут флаги в security_log.jsonl
+    внутри каталога загрузок. Повторные обнаружения не дублируются.
+    Содержимое работ не меняется и никуда не отправляется — решение
+    всегда за преподавателем.
     """
     path = guard.alerts_path(default_download_dir())
     entries = guard.read_alerts(path, limit)
