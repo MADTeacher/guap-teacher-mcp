@@ -92,3 +92,34 @@ async def test_download_url_fallback_name_drops_query(
     assert saved.parent == out.resolve()
     assert saved.name == "download"
     assert saved.read_bytes() == b"payload"
+
+
+@pytest.mark.asyncio
+async def test_download_url_rejects_foreign_host(call, portal) -> None:
+    # "pro.guap.ru" as a substring is not a host check: all three forms
+    # below are attacks (evil hosts) and must be refused before any GET.
+    foreign_urls = [
+        "https://pro.guap.ru.evil.example/x",
+        "https://evil.example/pro.guap.ru/x",
+        "https://evil.example/?next=https://pro.guap.ru",
+    ]
+    for url in foreign_urls:
+        result = await call("download_url", url=url)
+        assert "error" in result, url
+        assert portal.calls == []  # no request to the evil host
+
+
+@pytest.mark.asyncio
+async def test_download_url_accepts_portal_urls(call, portal) -> None:
+    cases = {
+        "/inside/professor/materials/download": b"a",
+        "https://pro.guap.ru/inside/professor/materials/download": b"b",
+        "https://PRO.GUAP.RU/x": b"c",  # host comparison is case-insensitive
+    }
+    portal.routes.update(
+        {url: httpx.Response(200, content=payload) for url, payload in cases.items()}
+    )
+    for url, payload in cases.items():
+        result = await call("download_url", url=url)
+        assert "error" not in result, url
+        assert Path(result["saved_to"]).read_bytes() == payload

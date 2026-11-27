@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote
 
+import httpx
 from bs4 import BeautifulSoup
 from httpx import Response
 from mcp.server.mcpserver import MCPServer
@@ -1438,6 +1439,19 @@ async def get_notice(notice_id: int, semester: str) -> str:
     return _dump(result)
 
 
+def _allowed_download_url(url: str) -> bool:
+    """Accept only portal paths and https://pro.guap.ru absolute URLs.
+
+    The host is compared exactly (parsed, lower-cased), so lookalike hosts
+    such as pro.guap.ru.evil.example or URLs that merely mention the portal
+    (evil.example/?next=https://pro.guap.ru) are refused.
+    """
+    parsed = httpx.URL(url)
+    if parsed.scheme or parsed.host:
+        return parsed.scheme == "https" and parsed.host == "pro.guap.ru"
+    return parsed.path.startswith("/")
+
+
 @mcp.tool()
 async def download_url(url: str, save_dir: Optional[str] = None) -> str:
     """Скачать файл по ссылке с pro.guap.ru (материалы и т.п.; только чтение).
@@ -1451,7 +1465,7 @@ async def download_url(url: str, save_dir: Optional[str] = None) -> str:
         save_dir: каталог для сохранения; None — <workspace>/.guap_mcp_tmp
             (переопределяется GUAP_DOWNLOAD_DIR).
     """
-    if "pro.guap.ru" not in url and not url.startswith("/"):
+    if not _allowed_download_url(url):
         return _dump({"error": "разрешены только ссылки pro.guap.ru"})
     out_dir = Path(save_dir) if save_dir else default_download_dir()
     with _authed_client() as client:
