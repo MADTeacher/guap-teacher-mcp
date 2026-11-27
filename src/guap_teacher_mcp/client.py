@@ -16,7 +16,6 @@ changes) and serializes portal access, so no two requests ever overlap.
 from __future__ import annotations
 
 import re
-from typing import Optional
 from urllib.parse import unquote
 
 import httpx
@@ -83,7 +82,7 @@ class _PortalCookies(httpx.Auth):
         yield request
 
 
-def lost_session_reason(response: httpx.Response) -> Optional[str]:
+def lost_session_reason(response: httpx.Response) -> str | None:
     """Session-loss verdict for a page response (pure function).
 
     A redirect whose location leaves the cabinet (not an /inside/* path —
@@ -118,7 +117,7 @@ class GuapClient:
     def close(self) -> None:
         self._client.close()
 
-    def __enter__(self) -> "GuapClient":
+    def __enter__(self) -> GuapClient:
         return self
 
     def __exit__(self, *exc_info: object) -> None:
@@ -127,7 +126,7 @@ class GuapClient:
     def get(
         self,
         path: str,
-        params: Optional[dict[str, str | int]] = None,
+        params: dict[str, str | int] | None = None,
         *,
         readonly: bool = True,
     ) -> httpx.Response:
@@ -142,14 +141,14 @@ class GuapClient:
         if readonly and is_state_changing(path):
             # The raw path keeps the message safe for paths httpx cannot
             # normalize (fail-closed branch of is_state_changing).
-            raise PermissionError(f"read-only client refuses {path}")
+            raise PermissionError(f"read-only client refuses {path!r}")
         response = self._client.get(path, params=params)
         return response
 
     def authenticated_get(
         self,
         path: str,
-        params: Optional[dict[str, str | int]] = None,
+        params: dict[str, str | int] | None = None,
         *,
         readonly: bool = True,
     ) -> httpx.Response:
@@ -160,7 +159,7 @@ class GuapClient:
         NotAuthenticatedError instead of returning the page; everything
         else — including in-portal redirects — comes back as is. This is
         what replaced the pre-flight check_session probe of every tool
-        call (F12): one request instead of two.
+        call: one request instead of two.
         """
         response = self.get(path, params, readonly=readonly)
         reason = lost_session_reason(response)
@@ -182,7 +181,7 @@ class GuapClient:
         self,
         path: str,
         data: dict[str, str] | list[tuple[str, str]],
-        files: Optional[dict[str, tuple[str, bytes]]] = None,
+        files: dict[str, tuple[str, bytes]] | None = None,
     ) -> httpx.Response:
         """POST a multipart/form-data form (file uploads; `files` maps the
         input name to (filename, payload) tuples, e.g. {"file": ("a.pdf",

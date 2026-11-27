@@ -6,12 +6,12 @@ stays in pages.py. The form-editing tools (edit_task, edit_material) run
 their submissions through submit_form; grade_report and the two create
 tools keep their own copies — their page fetching, payload shape and
 pre-POST snapshot/confirmation do not fit the shared pipeline without
-bending it (F19).
+bending it.
 """
 
 from __future__ import annotations
 
-from typing import NamedTuple, Optional
+from typing import NamedTuple
 
 from httpx import Response
 
@@ -33,15 +33,14 @@ class _Submitted(NamedTuple):
     after: dict | None
 
 
-def submit_form(client, action_re, overlay, files, page_url):
-    """The five-step pipeline shared by the form-editing write tools (F19):
+def submit_form(client, action_re, overlay, page_url):
+    """The five-step pipeline shared by the form-editing write tools:
     take the form, overlay the parameters, POST it, re-read the page and
     hand the pieces back for the tool's answer.
 
     The form page is fetched from page_url (a plain read-only GET) and
     parsed with pages.parse_form_fields by action_re; overlay(form) builds
-    the payload from the parsed form; files carries a multipart upload
-    (both current callers submit plain forms and pass None). A missing
+    the payload from the parsed form. A missing
     form stops before the POST and a failed POST (anything but 200/302)
     stops before the re-read — the tool recognizes both from _Submitted
     and returns its own error payload (its ids, its wording).
@@ -60,7 +59,7 @@ def submit_form(client, action_re, overlay, files, page_url):
 
 def _listing_rows(client, list_path, params, parse, rows_key):
     """One filtered listing of a create tool: the pre-POST snapshot and
-    the post-POST confirmation read the same filtered list (F19 folds the
+    the post-POST confirmation read the same filtered list (folding the
     duplicated GET + parse)."""
     listing = client.authenticated_get(list_path, params=params)
     return parse(listing.text, filters=[]).get(rows_key, [])
@@ -69,9 +68,9 @@ def _listing_rows(client, list_path, params, parse, rows_key):
 @common.tool_errors
 def grade_report(
     report_id: int,
-    mark: Optional[int] = None,
-    status: Optional[str] = None,
-    comment: Optional[str] = None,
+    mark: int | None = None,
+    status: str | None = None,
+    comment: str | None = None,
 ) -> str:
     """Проверить отчёт студента: поставить балл, статус и комментарий.
 
@@ -193,11 +192,11 @@ def grade_report(
 @common.tool_errors
 def edit_task(
     task_id: int,
-    deadline: Optional[str] = None,
-    visible: Optional[bool] = None,
-    forbid_late: Optional[bool] = None,
-    name: Optional[str] = None,
-    max_ball: Optional[int] = None,
+    deadline: str | None = None,
+    visible: bool | None = None,
+    forbid_late: bool | None = None,
+    name: str | None = None,
+    max_ball: int | None = None,
 ) -> str:
     """Изменить параметры задания: название, макс. балл, дедлайн, видимость, запрет загрузки (write).
 
@@ -236,7 +235,7 @@ def edit_task(
     if validation_error:
         return common._dump({"error": validation_error})
 
-    deadline_value: Optional[str] = None
+    deadline_value: str | None = None
     if deadline is not None:
         deadline_value = common._normalize_deadline(deadline)
         if deadline_value is None:
@@ -269,7 +268,7 @@ def edit_task(
             return common._form_pairs(form["values"]) + common._checkbox_pairs(checkboxes)
 
         submitted = submit_form(
-            client, pages.TASK_UPDATE_ACTION_RE, overlay, None, edit_url
+            client, pages.TASK_UPDATE_ACTION_RE, overlay, edit_url
         )
         if not submitted.form:
             return common._dump(
@@ -316,11 +315,11 @@ def create_material(
     name: str,
     subject: str,
     groups: list[str],
-    file_path: Optional[str] = None,
-    url: Optional[str] = None,
+    file_path: str | None = None,
+    url: str | None = None,
     visible: bool = False,
     notify: bool = False,
-    semester: Optional[str] = None,
+    semester: str | None = None,
 ) -> str:
     """Загрузить учебный материал — файл или внешнюю ссылку (write).
 
@@ -352,7 +351,7 @@ def create_material(
     if bool(file_path) == bool(url):
         return common._dump({"error": "укажите ровно один источник: file_path ИЛИ url"})
 
-    filename: Optional[str] = None
+    filename: str | None = None
     upload: tuple[str, bytes] | None = None
     if file_path:
         error, upload = common._read_upload(file_path)
@@ -462,7 +461,7 @@ def create_material(
 def edit_material(
     material_id: int,
     visible: bool,
-    semester: Optional[str] = None,
+    semester: str | None = None,
 ) -> str:
     """Переключить видимость учебного материала (write).
 
@@ -513,7 +512,7 @@ def edit_material(
             return common._form_pairs(form["values"]) + common._checkbox_pairs(checkboxes)
 
         submitted = submit_form(
-            client, pages.MATERIAL_UPDATE_ACTION_RE, overlay, None, edit_url
+            client, pages.MATERIAL_UPDATE_ACTION_RE, overlay, edit_url
         )
         if not submitted.form:
             return common._dump(
@@ -550,11 +549,11 @@ def create_notice(
     descr: str,
     subjects: list[str],
     groups: list[str],
-    notice_type: Optional[str] = None,
-    start: Optional[str] = None,
-    end: Optional[str] = None,
-    semester: Optional[str] = None,
-    file_path: Optional[str] = None,
+    notice_type: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    semester: str | None = None,
+    file_path: str | None = None,
 ) -> str:
     """Создать объявление для студентов (write).
 
@@ -590,14 +589,14 @@ def create_notice(
         semester: id семестра; по умолчанию — выбранный в форме портала ('28').
         file_path: необязательный вложенный файл (до 8 МБ).
     """
-    start_value: Optional[str] = None
+    start_value: str | None = None
     if start is not None:
         start_value = common._normalize_notice_datetime(start)
         if start_value is None:
             return common._dump(
                 {"error": "start должен быть ГГГГ-ММ-ДДTЧЧ:ММ или ДД.ММ.ГГГГ ЧЧ:ММ (или '')"}
             )
-    end_value: Optional[str] = None
+    end_value: str | None = None
     if end is not None:
         end_value = common._normalize_notice_datetime(end)
         if end_value is None:
@@ -605,7 +604,7 @@ def create_notice(
                 {"error": "end должен быть ГГГГ-ММ-ДДTЧЧ:ММ или ДД.ММ.ГГГГ ЧЧ:ММ (или '')"}
             )
 
-    filename: Optional[str] = None
+    filename: str | None = None
     upload: tuple[str, bytes] | None = None
     if file_path:
         error, upload = common._read_upload(file_path)

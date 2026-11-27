@@ -9,7 +9,7 @@ tools_read.py / tools_write.py; the plumbing they share lives in
 common.py.
 
 Importing this module creates no server and reads nothing from the home
-directory — the server exists only inside create_server() (F20).
+directory — the server exists only inside create_server().
 """
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ from . import skills, tools_read, tools_session, tools_write
 
 def create_server() -> MCPServer:
     """Build the MCP server: the 26 tools with their annotations and the
-    skill:// resources. Import-time side effect in previous versions,
-    factory since F20 — call it again for a second instance in-process."""
+    skill:// resources. A factory, not an import-time instance — call it
+    again for a second instance in-process."""
     mcp = MCPServer("guap-teacher")
     for tool_fn, tool_annotations in [
         *tools_session.TOOLS,

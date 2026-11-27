@@ -38,7 +38,8 @@ def _guard_runtime_error(exc: BaseException) -> RuntimeError | None:
 
 
 def test_httpx_get_to_portal_is_refused() -> None:
-    # The N02 scenario: a test whose stub misses the code path sends a
+    # The failure mode this guard exists for: a test whose stub misses the
+    # code path sends a
     # real request. With the guard it must fail here, inside the suite,
     # before any bytes reach the portal.
     with pytest.raises((RuntimeError, httpx.HTTPError)) as excinfo:

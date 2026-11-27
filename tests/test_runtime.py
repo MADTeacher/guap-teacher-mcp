@@ -1,10 +1,10 @@
-"""Runtime-behaviour tests for the MCP tools (F11/F12).
+"""Runtime-behaviour tests for the MCP tools.
 
 These tests pin how tools RUN, not what they return: a tool that never
 awaits must be a plain function (the SDK runs it in a worker thread, so a
 blocking request or pause cannot stop the event loop from reading its
-input), portal access must be serialized by _portal_lock, and — once F12
-lands — a lost session is judged by the page response itself, with one
+input), portal access must be serialized by _portal_lock, and a lost
+session is judged by the page response itself, with one
 shared client per process and no pre-flight /inside/profile request.
 """
 
@@ -22,7 +22,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from guap_teacher_mcp import common, tools_read, tools_session, tools_write
 
-# --- F11: the event loop must keep breathing --------------------------------
+# --- the event loop must keep breathing -------------------------------------
 
 
 def _tool_fn(name: str):
@@ -129,12 +129,12 @@ def test_portal_access_is_serialized(portal) -> None:
     assert state["max_active"] == 1  # never two requests at once
 
 
-# --- F12: no pre-flight request, one client per process ---------------------
+# --- no pre-flight request, one client per process --------------------------
 
 
 @pytest.mark.asyncio
 async def test_tool_call_makes_no_preflight_request(call, portal) -> None:
-    # The session is judged on the page response itself (F12): an ordinary
+    # The session is judged on the page response itself: an ordinary
     # tool call must not spend a probe request on /inside/profile first.
     portal.routes["/inside/professor/reports"] = httpx.Response(
         200, text=fx.REPORTS_HTML
@@ -149,7 +149,7 @@ async def test_tool_call_makes_no_preflight_request(call, portal) -> None:
 async def test_lost_session_on_response_reaches_the_model(call, portal) -> None:
     # A page answer that smells like a logged-out session — a redirect out
     # of the cabinet, or the SSO login form served as 200 — reaches the
-    # model as ToolError naming authenticate (F10/F12), not as an
+    # model as ToolError naming authenticate, not as an
     # {"error": ...} payload that hides the fix.
     portal.routes["/inside/professor/tasks"] = httpx.Response(
         302, headers={"location": "https://sso.guap.ru/oauth2/auth"}
@@ -178,7 +178,7 @@ async def test_in_portal_redirect_is_not_session_loss(call, portal) -> None:
 
 
 def test_shared_client_is_reused_and_rebuilt_on_new_cookie(monkeypatch) -> None:
-    # One GuapClient per process (F12): while the stored cookie string is
+    # One GuapClient per process: while the stored cookie string is
     # unchanged the shared client is reused; a new cookie closes the old
     # client and builds a fresh one. Every access runs under the lock.
     made: list[str] = []

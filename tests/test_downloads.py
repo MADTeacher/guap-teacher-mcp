@@ -1,4 +1,4 @@
-"""Offline tests for the download tools (F03): the file name a response
+"""Offline tests for the download tools: the file name a response
 provides — from Content-Disposition or from the URL — must never move the
 saved file outside the target directory.
 
@@ -20,6 +20,16 @@ from guap_teacher_mcp import common
 
 # The reserved Windows device names must be neutralized as plain files.
 BIDI_CONTROLS = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+
+
+def _saved_bytes(result: dict) -> bytes:
+    """Read the downloaded file (plain helper: pathlib reads stay out of async tests)."""
+    return Path(result["saved_to"]).read_bytes()
+
+
+def _saved_path(result: dict) -> Path:
+    """Resolve the saved file path (plain helper: pathlib stays out of async tests)."""
+    return Path(result["saved_to"]).resolve()
 
 
 @pytest.mark.parametrize(
@@ -71,10 +81,10 @@ async def test_download_report_stays_inside_target_dir(
     out = tmp_path / "out"
     result = await call("download_report", report_id=900001, save_dir=str(out))
     assert "error" not in result
-    saved = Path(result["saved_to"]).resolve()
+    saved = _saved_path(result)
     assert saved.is_relative_to(out.resolve())  # nothing escapes the target dir
     assert not (out.parent / "escaped.txt").exists()
-    assert saved.read_bytes() == b"x"
+    assert _saved_bytes(result) == b"x"
 
 
 @pytest.mark.asyncio
@@ -91,7 +101,7 @@ async def test_download_url_fallback_name_drops_query(
     saved = Path(result["saved_to"])
     assert saved.parent == out.resolve()
     assert saved.name == "download"
-    assert saved.read_bytes() == b"payload"
+    assert _saved_bytes(result) == b"payload"
 
 
 @pytest.mark.asyncio
@@ -122,4 +132,4 @@ async def test_download_url_accepts_portal_urls(call, portal) -> None:
     for url, payload in cases.items():
         result = await call("download_url", url=url)
         assert "error" not in result, url
-        assert Path(result["saved_to"]).read_bytes() == payload
+        assert _saved_bytes(result) == payload

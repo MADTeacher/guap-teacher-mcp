@@ -1,4 +1,4 @@
-"""Offline tests for the create_server() factory (F19/F20).
+"""Offline tests for the create_server() factory.
 
 Importing guap_teacher_mcp.server must build nothing (no module-level
 MCPServer, no home-directory reads) — the server exists only inside
@@ -66,7 +66,7 @@ EXPECTED_TOOLS = sorted(
 
 
 def test_importing_server_builds_nothing() -> None:
-    # F20: the module-level `mcp = MCPServer(...)` (plus the skill://
+    # The module-level `mcp = MCPServer(...)` (plus the skill://
     # registration it triggers) must not exist — importing the module
     # creates no server and reads nothing from the home directory.
     module = importlib.reload(server)
@@ -75,8 +75,8 @@ def test_importing_server_builds_nothing() -> None:
 
 @pytest.mark.asyncio
 async def test_tool_registry_is_stable() -> None:
-    # F19: a fresh create_server() registers exactly the 26 tools of the
-    # plan, each with its annotation — no more, no less.
+    # A fresh create_server() registers exactly the 26 tools,
+    # each with its annotation — no more, no less.
     tools = await server.create_server().list_tools()
     pairs = sorted((tool.name, tool.annotations) for tool in tools)
     assert pairs == EXPECTED_TOOLS

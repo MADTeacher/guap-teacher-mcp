@@ -32,7 +32,7 @@ PLACEHOLDER_NAMES = frozenset(
 
 # Title-case Cyrillic runs that the person-name pattern catches although
 # they are not real people: the canonical Russian placeholder full name
-# used by test_discover.py (a file this task does not own), and the
+# used by test_discover.py, and the
 # generic phrase describing the name shape itself.
 NAME_PHRASE_ALLOWLIST = frozenset({"Иванов Иван Иванович", "Фамилия Имя Отчество"})
 
@@ -42,16 +42,16 @@ HOSTS_ALLOWLIST = {
     "sso.guap.ru",       # the portal's SSO entry point
     "example.com",       # synthetic personal-call links
     "drive.google.com",  # generic external-file example (test_discover.py)
-    "evil.example",      # attack example (F03/F02 tests) that must be refused
-    # attack example impersonating the portal (F02 tests) that must be refused
+    "evil.example",      # attack example that must be refused
+    # attack example impersonating the portal that must be refused
     "pro.guap.ru.evil.example",
-    # malformed-punycode link that must be skipped, not raise (task 20 tests)
+    # malformed-punycode link that must be skipped, not raise
     "xn--a.example",
 }
 
 # Invented profile ids in generic route-shape examples (route
-# normalization tests in test_discover.py, a file this task does not
-# own); they cannot be real portal profile ids.
+# normalization tests in test_discover.py); they cannot be real portal
+# profile ids.
 GENERIC_PROFILE_IDS = frozenset({"123", "456"})
 
 _CARD_NUMBER_RE = re.compile(r"\b[12]\d{3}/\d{3,}\b")

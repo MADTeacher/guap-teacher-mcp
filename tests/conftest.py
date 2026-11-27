@@ -137,7 +137,7 @@ def mcp():
     """The MCP server under test, built once per session by the factory.
 
     create_server() (not a module-level instance) is the only way a
-    server exists since F20; the tools it registers are plain functions
+    server exists; the tools it registers are plain functions
     from the tools_* modules, so one instance serves the whole session.
     """
     return server.create_server()
@@ -148,7 +148,7 @@ def portal(tmp_path, monkeypatch) -> FakeClient:
     """A FakeClient wired into common.py in place of the real GuapClient.
 
     The real _authed_client stays in place — its _portal_lock and the
-    shared-client logic (F11/F12) cover every tool call the same way they
+    shared-client logic cover every tool call the same way they
     do in production. Only the pieces under it are swapped: the stored
     cookie (load_cookie_string) answers a fixed value and GuapClient
     builds the fake; _get_client is patched for discover_teacher_routes,

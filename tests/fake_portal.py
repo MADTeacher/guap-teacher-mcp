@@ -1,9 +1,8 @@
 """Offline stand-in for GuapClient (see src/guap_teacher_mcp/client.py).
 
 FakeClient answers the requests of server.py tools from a dict of routes —
-no network, no sleeps, no real portal. Later tasks build their red-then-
-green tests for the tool layer on top of it, so its interface is the
-harness contract:
+no network, no sleeps, no real portal. The tool-layer tests drive the
+tools through this one fake, so its interface is the harness contract:
 
     FakeClient(routes=None, *, session_valid=True)
       routes  — {request_path: httpx.Response | callable(arg) -> httpx.Response};
@@ -19,7 +18,7 @@ harness contract:
 
 from __future__ import annotations
 
-from typing import Callable, Optional, Union
+from collections.abc import Callable
 
 import httpx
 
@@ -29,7 +28,7 @@ from guap_teacher_mcp.client import (
     lost_session_reason,
 )
 
-RouteHandler = Union[httpx.Response, Callable[[Optional[dict]], httpx.Response]]
+RouteHandler = httpx.Response | Callable[[dict | None], httpx.Response]
 
 
 class FakeClient:
@@ -37,7 +36,7 @@ class FakeClient:
 
     def __init__(
         self,
-        routes: Optional[dict[str, RouteHandler]] = None,
+        routes: dict[str, RouteHandler] | None = None,
         *,
         session_valid: bool = True,
     ) -> None:
@@ -46,7 +45,7 @@ class FakeClient:
         self.calls: list[dict] = []
         self.check_session_calls = 0
 
-    def _respond(self, path: str, arg: Optional[dict]) -> httpx.Response:
+    def _respond(self, path: str, arg: dict | None) -> httpx.Response:
         route = self.routes.get(path)
         if route is None:
             return httpx.Response(404, text="not found")
@@ -57,7 +56,7 @@ class FakeClient:
     # -- GuapClient interface ------------------------------------------------
 
     def get(
-        self, path: str, params: Optional[dict] = None, *, readonly: bool = True
+        self, path: str, params: dict | None = None, *, readonly: bool = True
     ) -> httpx.Response:
         """GET a page; the readonly keyword is recorded and enforced like in
         GuapClient (the same is_state_changing check — one source of truth)."""
@@ -69,7 +68,7 @@ class FakeClient:
         return self._respond(path, params)
 
     def authenticated_get(
-        self, path: str, params: Optional[dict] = None, *, readonly: bool = True
+        self, path: str, params: dict | None = None, *, readonly: bool = True
     ) -> httpx.Response:
         """Mirror of GuapClient.authenticated_get: the session verdict comes
         from the real lost_session_reason (one source of truth), so a
@@ -87,7 +86,7 @@ class FakeClient:
         return self._respond(path, data)
 
     def post_multipart(
-        self, path: str, data: dict, files: Optional[dict] = None
+        self, path: str, data: dict, files: dict | None = None
     ) -> httpx.Response:
         self.calls.append(
             {"method": "POST", "path": path, "data": data, "files": files}
@@ -104,7 +103,7 @@ class FakeClient:
     def close(self) -> None:
         pass
 
-    def __enter__(self) -> "FakeClient":
+    def __enter__(self) -> FakeClient:
         return self
 
     def __exit__(self, *exc_info: object) -> None:

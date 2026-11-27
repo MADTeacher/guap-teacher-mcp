@@ -18,11 +18,11 @@ from pathlib import Path
 
 import httpx
 import pytest
-
 import test_pages as fx
 from fake_portal import FakeClient
-from guap_teacher_mcp import common, guard, pages, tools_read
 from mcp.server.mcpserver.exceptions import ToolError
+
+from guap_teacher_mcp import common, guard, pages, tools_read
 
 # Synthetic cabinet profile page (placeholder name; the labeled links feed
 # list_my_pages and the discover_teacher_routes walk).
@@ -67,6 +67,11 @@ def _no_sleep(monkeypatch) -> list[float]:
 
 def _calls_to(portal: FakeClient, path: str) -> list[dict]:
     return [c for c in portal.calls if c["path"] == path]
+
+
+def _saved_bytes(result: dict) -> bytes:
+    """Read the downloaded file (plain helper: pathlib reads stay out of async tests)."""
+    return Path(result["saved_to"]).read_bytes()
 
 
 # --- harness itself (FakeClient contract) ---------------------------------
@@ -179,7 +184,7 @@ async def test_check_auth_status_valid_session(call, monkeypatch, tmp_path) -> N
         def close(self) -> None:
             pass
 
-        def __enter__(self) -> "FakeSessionClient":
+        def __enter__(self) -> FakeSessionClient:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
@@ -224,9 +229,9 @@ async def test_list_my_pages_returns_name_and_inside_links(call, portal) -> None
 
 @pytest.mark.asyncio
 async def test_list_my_pages_reports_invalid_session(call, portal) -> None:
-    # The session is judged on the page response itself (F12): a redirect
+    # The session is judged on the page response itself: a redirect
     # out of the cabinet raises in authenticated_get, and the refusal
-    # reaches the model as ToolError, not as an error dict (F10).
+    # reaches the model as ToolError, not as an error dict.
     portal.routes["/inside/profile"] = httpx.Response(
         302, headers={"location": "https://sso.guap.ru/oauth/login"}
     )
@@ -316,7 +321,7 @@ async def test_get_page_rejects_paths_outside_cabinet(call, portal) -> None:
 @pytest.mark.asyncio
 async def test_get_page_strips_hidden_markup_and_scans(call, portal) -> None:
     # Hidden markup must not leak into `text` (nor into the guard scan),
-    # while the visibly rendered text is scanned for injections (F05).
+    # while the visibly rendered text is scanned for injections.
     page = (
         "<html><body>"
         "<h3 class='page__title'>Отчёты</h3>"
@@ -338,7 +343,7 @@ async def test_get_page_strips_hidden_markup_and_scans(call, portal) -> None:
     assert rules == {"grade_manipulation", "conceal_from_teacher"}
 
     # list_my_pages scans the teacher's name and the link labels the same
-    # way (portal page content is untrusted data, F05).
+    # way (portal page content is untrusted data).
     portal.routes["/inside/profile"] = httpx.Response(
         200,
         text=(
@@ -418,8 +423,8 @@ async def test_visible_link_label_injection_is_flagged(call, portal) -> None:
 
 @pytest.mark.asyncio
 async def test_readonly_refusal_reaches_the_model(call, portal) -> None:
-    # Actions on the portal are plain links; get_page never GETs one (F04),
-    # and the refusal reaches the model as ToolError (F10), not as an
+    # Actions on the portal are plain links; get_page never GETs one,
+    # and the refusal reaches the model as ToolError, not as an
     # {"error": ...} payload.
     for path in (
         "/inside/professor/materials/900003/remove",
@@ -508,7 +513,7 @@ async def test_download_report_saves_inside_download_dir(
     saved = Path(result["saved_to"])
     assert saved.is_relative_to(tmp_path / "downloads")  # GUAP_DOWNLOAD_DIR won
     assert saved.name == "otchet_900001.pdf"
-    assert saved.read_bytes() == payload
+    assert _saved_bytes(result) == payload
     assert result["size_bytes"] == len(payload)
     assert result["report_id"] == 900001
 
@@ -757,6 +762,16 @@ async def test_get_notice_rejects_non_numeric_semester(call, portal) -> None:
     assert portal.calls == []  # nothing requested for a rejected semester
 
 
+@pytest.mark.asyncio
+async def test_get_notice_rejects_non_ascii_digit_semester(call, portal) -> None:
+    # str.isdigit() accepts non-ASCII digits ("٢٨" — Arabic-Indic 28);
+    # only ASCII digits may reach the path, so the refusal must come
+    # before any request.
+    result = await call("get_notice", notice_id=900001, semester="٢٨")
+    assert "error" in result
+    assert portal.calls == []  # nothing requested for a rejected semester
+
+
 # --- download_url -----------------------------------------------------------
 
 
@@ -774,7 +789,7 @@ async def test_download_url_saves_file(call, portal, tmp_path) -> None:
     saved = Path(result["saved_to"])
     assert saved.is_relative_to(tmp_path / "downloads")
     assert saved.name == "file_900001.pdf"
-    assert saved.read_bytes() == payload
+    assert _saved_bytes(result) == payload
     assert result["size_bytes"] == len(payload)
     assert result["url"] == url
 
@@ -874,7 +889,7 @@ async def test_tool_reports_http_error_for_non_200(call, portal) -> None:
 async def test_expired_session_message_reaches_the_model(call, monkeypatch) -> None:
     # A missing session must reach the model as ToolError with the
     # actionable hint, not as the SDK's generic "Error executing tool
-    # <name>" that keeps the text server-side (F10).
+    # <name>" that keeps the text server-side.
     monkeypatch.setattr(common, "load_cookie_string", lambda: None)
     with pytest.raises(ToolError, match="Сначала вызовите authenticate"):
         await call("list_reports")
@@ -883,7 +898,7 @@ async def test_expired_session_message_reaches_the_model(call, monkeypatch) -> N
 @pytest.mark.asyncio
 async def test_network_error_message_reaches_the_model(call, portal) -> None:
     # httpx errors must surface as ToolError with the "портал недоступен"
-    # prefix instead of vanishing into a generic SDK error (F10).
+    # prefix instead of vanishing into a generic SDK error.
     def explode(params: object) -> httpx.Response:
         raise httpx.ConnectError("network down")
 

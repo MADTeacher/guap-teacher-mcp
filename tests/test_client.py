@@ -7,7 +7,7 @@ built on a MockTransport, so check_session's status interpretation and the
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -90,7 +90,7 @@ def test_check_session_404() -> None:
     assert status == "HTTP 404 for /inside/profile (unexpected)"
 
 
-# --- lost-session verdict on the response itself (F12) ----------------------
+# --- lost-session verdict on the response itself ----------------------------
 
 
 @pytest.mark.parametrize(
@@ -167,7 +167,7 @@ def test_check_session_network_error() -> None:
 
 
 def test_cookie_is_sent_only_to_portal_host() -> None:
-    # The session cookie must never ride along to a foreign host (F02).
+    # The session cookie must never ride along to a foreign host.
     # httpx applies the client auth at send time; build_request + one pass
     # of the auth flow mirrors exactly what a real send would put on the
     # wire, without any network.
@@ -191,7 +191,7 @@ def test_cookie_is_sent_only_to_portal_host() -> None:
     client.close()
 
 
-# --- read-only boundary (F04) ------------------------------------------------
+# --- read-only boundary ------------------------------------------------------
 
 # Portal actions are plain links (/remove, /copy, /create): a read-only GET
 # on them must be refused before any request is sent.
@@ -241,6 +241,9 @@ def test_readonly_client_refuses_state_changing_routes() -> None:
             with pytest.raises(PermissionError) as excinfo:
                 client.get(path)
             assert "read-only client refuses" in str(excinfo.value)
+            # The path is interpolated with !r: quoting is visible in the
+            # message, so control characters in the path cannot hide there.
+            assert repr(path) in str(excinfo.value)
     assert hits == []  # refused without a request
 
 
