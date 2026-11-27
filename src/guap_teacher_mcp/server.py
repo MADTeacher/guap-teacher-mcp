@@ -30,6 +30,7 @@ import httpx
 from bs4 import BeautifulSoup
 from httpx import Response
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 from . import discover
 from . import guard
@@ -39,6 +40,27 @@ from .client import GuapClient, NotAuthenticatedError
 from guap_teacher_mcp import skills
 
 mcp = MCPServer("guap-teacher")
+
+# MCP annotations: protocol-level hints about what a tool does. Without
+# them the SDK defaults announce every tool as non-readonly and
+# destructive, making reads and writes indistinguishable to clients.
+# READ: pure portal reads, no portal data changes.
+READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+# WRITE: the five portal-mutating tools (explicit teacher consent required).
+WRITE = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=False,
+)
+# AUTH: authenticate changes local state (the session file) without
+# destroying anything.
+AUTH = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=True,
+)
 
 MAX_PAGE_EXCERPT = 4000
 MAX_MATERIAL_SIZE = 8 * 1024 * 1024  # portal-side upload limit
@@ -162,7 +184,7 @@ def _scan_untrusted(source: str, rows: list[dict], fields: tuple[str, ...]) -> d
     return section
 
 
-@mcp.tool()
+@mcp.tool(annotations=AUTH)
 async def authenticate(timeout_s: int = 180, headless: bool = False) -> str:
     """Войти в Личный кабинет ГУАП (pro.guap.ru) через браузер.
 
@@ -181,7 +203,7 @@ async def authenticate(timeout_s: int = 180, headless: bool = False) -> str:
     return _dump(result)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def check_auth_status() -> str:
     """Проверить, жива ли сохранённая сессия pro.guap.ru.
 
@@ -207,7 +229,7 @@ async def check_auth_status() -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_my_pages() -> str:
     """Показать стартовую страницу кабинета (/inside/profile): ФИО и все видимые разделы.
 
@@ -232,7 +254,7 @@ async def list_my_pages() -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def discover_teacher_routes(
     max_requests: int = 40, crawl: bool = False
 ) -> str:
@@ -260,7 +282,7 @@ async def discover_teacher_routes(
     return _dump(result)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
     """Загрузить любую внутреннюю страницу кабинета и вернуть её текст и ссылки.
 
@@ -380,7 +402,7 @@ def _authed_client() -> GuapClient:
     return client
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_reports(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
@@ -436,7 +458,7 @@ async def list_reports(
     return _dump(data)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_report(report_id: int) -> str:
     """Детали отчёта студента: статус, баллы, комментарии, файл (только чтение).
 
@@ -475,7 +497,7 @@ async def get_report(report_id: int) -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def download_report(report_id: int, save_dir: Optional[str] = None) -> str:
     """Скачать файл студенческого отчёта на диск (только чтение).
 
@@ -506,7 +528,7 @@ async def download_report(report_id: int, save_dir: Optional[str] = None) -> str
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def grade_report(
     report_id: int,
     mark: Optional[int] = None,
@@ -606,7 +628,7 @@ async def grade_report(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def edit_task(
     task_id: int,
     deadline: Optional[str] = None,
@@ -735,7 +757,7 @@ async def edit_task(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def create_material(
     name: str,
     subject: str,
@@ -851,7 +873,7 @@ async def create_material(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def edit_material(
     material_id: int,
     visible: bool,
@@ -950,7 +972,7 @@ def _notice_form(response: Response) -> dict:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def create_notice(
     title: str,
     descr: str,
@@ -1123,7 +1145,7 @@ async def create_notice(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_tasks(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
@@ -1157,7 +1179,7 @@ async def list_tasks(
     return _dump(pages.parse_tasks(response.text, filters))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_task(task_id: int) -> str:
     """Карточка задания с матрицей «студенты × отчёты» (только чтение).
 
@@ -1196,7 +1218,7 @@ async def get_task(task_id: int) -> str:
         return _dump(result)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_subjects(
     semester: Optional[str] = None,
     group: Optional[str] = None,
@@ -1260,7 +1282,7 @@ async def list_subjects(
     return _dump(data)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_subject(subject_id: int) -> str:
     """Карточка дисциплины: направление, кафедра, контроль, часы, группы (только чтение).
 
@@ -1280,7 +1302,7 @@ async def get_subject(subject_id: int) -> str:
     return _dump(result)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_group_grades(subject_id: int, group_id: int) -> str:
     """Ведомость «Список группы» по дисциплине и группе (только чтение).
 
@@ -1313,7 +1335,7 @@ async def get_group_grades(subject_id: int, group_id: int) -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_group_info(group_id: int) -> str:
     """Список группы по явному id: номер группы и студенты с № по журналу (чтение).
 
@@ -1334,7 +1356,7 @@ async def get_group_info(group_id: int) -> str:
     return _dump({"group_id": group_id, **pages.parse_group_info(response.text)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_student(student_id: int) -> str:
     """Карточка студента: группа, специальность, статус, контакты (только чтение).
 
@@ -1349,7 +1371,7 @@ async def get_student(student_id: int) -> str:
     return _dump({"student_id": student_id, **pages.parse_student_profile(response.text)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_materials(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
@@ -1379,7 +1401,7 @@ async def list_materials(
     return _dump(pages.parse_materials(response.text, filters))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_notices(
     semester: Optional[str] = None,
     text: Optional[str] = None,
@@ -1414,7 +1436,7 @@ async def list_notices(
     return _dump(pages.parse_notices(response.text, filters))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_notice(notice_id: int, semester: str) -> str:
     """Карточка объявления: текст и студенты с отметками прочтения (только чтение).
 
@@ -1452,7 +1474,7 @@ def _allowed_download_url(url: str) -> bool:
     return parsed.path.startswith("/")
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def download_url(url: str, save_dir: Optional[str] = None) -> str:
     """Скачать файл по ссылке с pro.guap.ru (материалы и т.п.; только чтение).
 
@@ -1483,7 +1505,7 @@ async def download_url(url: str, save_dir: Optional[str] = None) -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_security_alerts(limit: int = 50) -> str:
     """Журнал обнаружённых промпт-инъекций в работах студентов (только чтение).
 
@@ -1500,7 +1522,7 @@ async def list_security_alerts(limit: int = 50) -> str:
     return _dump({"alerts_log": str(path), "count": len(entries), "alerts": entries})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_schedule(
     view: str = "day",
     date_iso: Optional[str] = None,
