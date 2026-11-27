@@ -38,7 +38,9 @@ system-блоков, невидимый текст в файлах. Это на�
 ## 2. Что уже встроено в сервер
 
 - `list_reports`, `get_report`, `get_task` сканируют комментарии
-  студентов и возвращают поле `security`: `flags` (severity
+  студентов, `get_page` — видимый текст страницы, `list_my_pages` —
+  ФИО и подписи ссылок, `discover_teacher_routes` — заголовки маршрутов;
+  все возвращают поле `security`: `flags` (severity
   high/medium/low, rule, описание, цитата `excerpt`, студент),
   `alerts_log` — путь к журналу, `warning` при наличии флагов.
   `untrusted_fields` перечисляет недоверенные поля ответа.
