@@ -1,4 +1,4 @@
-"""Offline tests for pages.py parsers (fixtures mirror real portal HTML)."""
+"""Offline tests for pages.py parsers (fixtures mirror real portal HTML; every personal value is synthetic — enforced by tests/test_fixture_hygiene.py)."""
 
 from guap_teacher_mcp.pages import (
     parse_filter_options,
