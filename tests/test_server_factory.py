@@ -80,3 +80,18 @@ async def test_tool_registry_is_stable() -> None:
     tools = await server.create_server().list_tools()
     pairs = sorted((tool.name, tool.annotations) for tool in tools)
     assert pairs == EXPECTED_TOOLS
+
+
+def test_main_builds_the_server_once_and_runs_it(monkeypatch) -> None:
+    # main() is the console-script entry point: it builds one server via
+    # create_server() and runs exactly that object.
+    calls: list[object] = []
+
+    class RecordingServer:
+        def run(self) -> None:
+            calls.append(self)
+
+    server_obj = RecordingServer()
+    monkeypatch.setattr(server, "create_server", lambda: server_obj)
+    server.main()
+    assert calls == [server_obj]  # built once, and that object was run

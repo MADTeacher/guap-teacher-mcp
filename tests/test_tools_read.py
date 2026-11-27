@@ -278,6 +278,22 @@ async def test_discover_teacher_routes_respects_max_requests(
     assert statuses["/inside/professor/reports"] == 0
 
 
+@pytest.mark.asyncio
+async def test_discover_teacher_routes_answers_error_for_invalid_session(
+    call, portal
+) -> None:
+    # The session probe fails: the error carries the probe's status text
+    # and no route is ever requested (no crawl).
+    portal.session_valid = False
+    result = await call("discover_teacher_routes", crawl=True)
+    assert result == {
+        "error": (
+            "сессия недействительна: not authenticated (redirect to /oauth/login)"
+        )
+    }
+    assert portal.calls == []
+
+
 # --- get_page ---------------------------------------------------------------
 
 
@@ -623,6 +639,58 @@ async def test_list_subjects_all_pages_walks_pagination(
     assert result["all_pages_fetched"] is True
 
 
+@pytest.mark.asyncio
+async def test_list_subjects_explicit_page_lands_in_request_params(
+    call, portal
+) -> None:
+    # page=None sends no page param (pinned by the search test above);
+    # an explicit page goes into the request as-is.
+    portal.routes["/inside/subjects/new"] = httpx.Response(200, text=fx.SUBJECTS_HTML)
+    result = await call("list_subjects", semester="28", page=2)
+    (recorded,) = portal.calls
+    assert recorded["params"] == {"semester": "28", "searchtext": "", "page": 2}
+    assert result["count"] == 2  # the canned page is served as-is
+
+
+@pytest.mark.asyncio
+async def test_list_subjects_all_pages_stops_when_next_page_errors(
+    call, portal, monkeypatch
+) -> None:
+    # The walk breaks on a non-200 next page and reports what it has.
+    _no_sleep(monkeypatch)
+
+    def subjects_router(params: object) -> httpx.Response:
+        page = str((params or {}).get("page", 1))
+        if page == "2":
+            return httpx.Response(500, text="boom")
+        return httpx.Response(200, text=SUBJECTS_PAGE1_HTML)
+
+    portal.routes["/inside/subjects/new"] = subjects_router
+    result = await call("list_subjects", semester="28", all_pages=True)
+    assert [c["params"].get("page") for c in portal.calls] == [None, 2]
+    assert [s["subject_id"] for s in result["subjects"]] == [900001]
+    assert result["page"] == 1 and result["last_page"] == 2
+    assert result["all_pages_fetched"] is False
+
+
+@pytest.mark.asyncio
+async def test_list_subjects_all_pages_stops_when_portal_repeats_the_page(
+    call, portal, monkeypatch
+) -> None:
+    # A portal that ignores ?page and keeps answering page 1 must stop the
+    # walk (answered page != requested page), not loop forever.
+    _no_sleep(monkeypatch)
+    portal.routes["/inside/subjects/new"] = httpx.Response(
+        200, text=SUBJECTS_PAGE1_HTML
+    )
+    result = await call("list_subjects", semester="28", all_pages=True)
+    assert [c["params"].get("page") for c in portal.calls] == [None, 2]
+    assert [s["subject_id"] for s in result["subjects"]] == [900001]
+    assert result["count"] == 1
+    assert result["page"] == 1 and result["last_page"] == 2
+    assert result["all_pages_fetched"] is False
+
+
 # --- get_subject ------------------------------------------------------------
 
 
@@ -877,12 +945,104 @@ async def test_get_schedule_rejects_bad_date(call, portal) -> None:
 # --- shared error and gating branches ---------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments", "expected"),
+    [
+        pytest.param(
+            "get_subject",
+            {"subject_id": 900001},
+            {"error": "HTTP 404", "subject_id": 900001},
+            id="get_subject",
+        ),
+        pytest.param(
+            "get_report",
+            {"report_id": 900001},
+            # get_report is the one tool whose non-200 answer omits its id
+            # (every other tool echoes it) — pinned as-is, reported upward.
+            {"error": "HTTP 404"},
+            id="get_report",
+        ),
+        pytest.param(
+            "download_report",
+            {"report_id": 900001},
+            {"error": "HTTP 404", "report_id": 900001},
+            id="download_report",
+        ),
+        pytest.param(
+            "get_task",
+            {"task_id": 900001},
+            {"error": "HTTP 404", "task_id": 900001},
+            id="get_task",
+        ),
+        pytest.param(
+            "get_group_grades",
+            {"subject_id": 900001, "group_id": 900002},
+            {"error": "HTTP 404", "subject_id": 900001, "group_id": 900002},
+            id="get_group_grades",
+        ),
+        pytest.param(
+            "get_group_info",
+            {"group_id": 900002},
+            {"error": "HTTP 404", "group_id": 900002},
+            id="get_group_info",
+        ),
+        pytest.param(
+            "get_student",
+            {"student_id": 900001},
+            {"error": "HTTP 404", "student_id": 900001},
+            id="get_student",
+        ),
+        pytest.param(
+            "get_notice",
+            {"notice_id": 900001, "semester": "28"},
+            {"error": "HTTP 404", "notice_id": 900001},
+            id="get_notice",
+        ),
+        pytest.param(
+            "download_url",
+            {"url": "/storage/materials/900001/file.pdf"},
+            {"error": "HTTP 404", "url": "/storage/materials/900001/file.pdf"},
+            id="download_url",
+        ),
+        pytest.param(
+            "get_schedule",
+            {"view": "day", "date_iso": "2026-11-10"},
+            {
+                "error": "HTTP 404",
+                "path": "/inside/students/classes/schedule/day/2026-11-10",
+            },
+            id="get_schedule",
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_tool_reports_http_error_for_non_200(call, portal) -> None:
-    # No route registered -> FakeClient serves 404 -> tool returns the
-    # {"error": "HTTP ..."} payload instead of parsing.
-    result = await call("get_subject", subject_id=999999)
-    assert result == {"error": "HTTP 404", "subject_id": 999999}
+async def test_tool_reports_http_error_for_non_200(
+    call, portal, tmp_path, tool, arguments, expected
+) -> None:
+    # No route registered -> FakeClient serves 404 -> the tool answers
+    # {"error": "HTTP <code>", ...} with its id/path/url key instead of
+    # parsing, and a download saves nothing to disk.
+    if tool in ("download_report", "download_url"):
+        arguments = {**arguments, "save_dir": str(tmp_path / "out")}
+    result = await call(tool, **arguments)
+    assert result == expected
+    assert not (tmp_path / "out").exists()  # nothing saved on the error path
+
+
+@pytest.mark.asyncio
+async def test_download_report_answers_http_500_with_code_interpolated(
+    call, portal, tmp_path
+) -> None:
+    # A registered route answering 500 pins that the code in the message
+    # is the actual response status, not the generic 404-of-a-missing-route.
+    portal.routes["/inside/professor/reports/900001/download"] = httpx.Response(
+        500, text="boom"
+    )
+    result = await call(
+        "download_report", report_id=900001, save_dir=str(tmp_path / "out")
+    )
+    assert result == {"error": "HTTP 500", "report_id": 900001}
+    assert not (tmp_path / "out").exists()
 
 
 @pytest.mark.asyncio
