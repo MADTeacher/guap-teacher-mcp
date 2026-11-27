@@ -142,3 +142,30 @@ def test_canonical_skills_customize_section_lists_deepseek_harness():
     """Every canonical skill must mention DeepSeek Harness in its markdown."""
     for skill in load_skills(REPO_SKILLS):
         assert "DeepSeek Harness" in skill.markdown, skill.name
+
+
+def _raw_description_line(path: Path) -> str:
+    """Return the raw 'description:' line of a SKILL.md frontmatter."""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("description:"):
+            return line
+    raise AssertionError(f"no 'description:' line in {path}")
+
+
+def test_zcode_stub_descriptions_match_canonical():
+    """Stub descriptions must equal canonical ones as raw strings.
+
+    Plain string comparison, no YAML library: equal text is not enough —
+    quoting must match too, or the stub's frontmatter may not parse
+    (an unquoted value containing a colon is invalid YAML).
+    """
+    stubs_root = REPO_SKILLS.parent / ".zcode" / "skills"
+    for skill_dir in sorted(REPO_SKILLS.iterdir()):
+        canonical = skill_dir / "SKILL.md"
+        if not canonical.is_file():
+            continue
+        stub = stubs_root / skill_dir.name / "SKILL.md"
+        assert stub.is_file(), skill_dir.name
+        canonical_line = _raw_description_line(canonical)
+        stub_line = _raw_description_line(stub)
+        assert stub_line == canonical_line, skill_dir.name
