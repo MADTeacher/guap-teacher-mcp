@@ -17,6 +17,7 @@ as read-only skill:// resources (Skills over MCP).
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -30,6 +31,7 @@ import httpx
 from bs4 import BeautifulSoup
 from httpx import Response
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from . import discover
@@ -184,7 +186,33 @@ def _scan_untrusted(source: str, rows: list[dict], fields: tuple[str, ...]) -> d
     return section
 
 
+def _tool_errors(fn):
+    """Surface planned failures to the model as ToolError.
+
+    The SDK turns any other exception into a generic "Error executing
+    tool <name>" and keeps the exception text server-side; ToolError is
+    the one channel that carries a useful message across. PermissionError
+    is matched before OSError (it is a subclass of it).
+    """
+
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await fn(*args, **kwargs)
+        except NotAuthenticatedError as exc:
+            raise ToolError(f"{exc} Сначала вызовите authenticate.") from exc
+        except httpx.HTTPError as exc:
+            raise ToolError(f"портал недоступен: {exc}") from exc
+        except PermissionError as exc:
+            raise ToolError(f"действие недоступно в режиме чтения: {exc}") from exc
+        except OSError as exc:
+            raise ToolError(f"файловая ошибка: {exc}") from exc
+
+    return wrapper
+
+
 @mcp.tool(annotations=AUTH)
+@_tool_errors
 async def authenticate(timeout_s: int = 180, headless: bool = False) -> str:
     """Войти в Личный кабинет ГУАП (pro.guap.ru) через браузер.
 
@@ -204,6 +232,7 @@ async def authenticate(timeout_s: int = 180, headless: bool = False) -> str:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def check_auth_status() -> str:
     """Проверить, жива ли сохранённая сессия pro.guap.ru.
 
@@ -230,31 +259,36 @@ async def check_auth_status() -> str:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def list_my_pages() -> str:
     """Показать стартовую страницу кабинета (/inside/profile): ФИО и все видимые разделы.
 
     Возвращает ФИО со страницы профиля и список ссылок на внутренние страницы
     (/inside/...) с текстами пунктов меню — первый снимок того, что доступно
-    именно вашей учётной записи преподавателя.
+    именно вашей учётной записи преподавателя. ФИО и подписи ссылок
+    проверяются на промпт-инъекции: флаги — в поле security ответа.
     """
-    with _get_client() as client:
-        valid, status = client.check_session()
-        if not valid:
-            return _dump({"error": f"сессия недействительна: {status}"})
+    with _authed_client() as client:
         response = client.get("/inside/profile")
 
     soup = BeautifulSoup(response.text, "html.parser")
     name_node = soup.select_one("h3.text-center")
     name = name_node.get_text(" ", strip=True) if name_node else None
-    return _dump(
-        {
-            "name": name,
-            "pages": discover.extract_inside_links_labeled(response.text),
-        }
+    labeled = discover.extract_inside_links_labeled(response.text)
+    result: dict[str, object] = {"name": name, "pages": labeled}
+    # Menu labels come from a portal page: scan them like student content,
+    # but return the raw labels unchanged.
+    result["untrusted_fields"] = ["name", "text"]
+    result["security"] = _scan_untrusted(
+        "list_my_pages",
+        [{"name": name, "text": link["text"]} for link in labeled],
+        ("name", "text"),
     )
+    return _dump(result)
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def discover_teacher_routes(
     max_requests: int = 40, crawl: bool = False
 ) -> str:
@@ -283,16 +317,26 @@ async def discover_teacher_routes(
         result = discover.discover_routes(
             client, crawl=crawl, max_requests=max_requests
         )
+    # Route titles are portal page titles: scan them like student content;
+    # the routes themselves are returned as-is.
+    result["untrusted_fields"] = ["title"]
+    result["security"] = _scan_untrusted(
+        "discover_teacher_routes", result["routes"], ("title",)
+    )
     return _dump(result)
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
     """Загрузить любую внутреннюю страницу кабинета и вернуть её текст и ссылки.
 
     Полезно, чтобы изучить конкретную страницу (например, список заданий или
     отчётов) после discover_teacher_routes: возвращает заголовок, видимый
-    текст (обрезан до excerpt_chars символов) и ссылки /inside/* с текстами.
+    текст (обрезан до excerpt_chars символов; скрытая разметка — script/
+    [hidden]/display:none — вырезается) и ссылки /inside/* с текстами.
+    Текст страницы проверяется на промпт-инъекции: флаги — в поле security
+    ответа.
 
     Args:
         path: путь внутри кабинета, обязательно начинающийся с /inside
@@ -301,13 +345,11 @@ async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
     """
     if not path.startswith("/inside"):
         return _dump({"error": "разрешены только пути, начинающиеся с /inside"})
-    try:
-        with _get_client() as client:
-            response = client.get(path)
-    except PermissionError:
-        # The read-only boundary refused an action route (/remove, /copy,
-        # /create, ...); nothing was requested.
-        return _dump({"error": f"путь запрещён: {path}"})
+    with _authed_client() as client:
+        # A refused action route (/remove, /copy, /create, ...) raises
+        # PermissionError past the read-only boundary; _tool_errors maps
+        # it to ToolError like every other tool.
+        response = client.get(path)
 
     result = {
         "path": path,
@@ -317,11 +359,18 @@ async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
     if response.status_code == 200 and "kc-form-login" not in response.text:
         soup = BeautifulSoup(response.text, "html.parser")
         title = discover.page_title(response.text)
-        text = soup.get_text("\n", strip=True)
+        # Hidden-markup hygiene + guard: only visibly rendered text leaves
+        # the page (without indentation noise), and the whole of it is
+        # scanned before it can reach the model.
+        text = pages.visible_text(soup, "\n", strip=True)
         result["title"] = title
         result["text"] = text[:excerpt_chars]
         result["text_truncated"] = len(text) > excerpt_chars
         result["links"] = discover.extract_inside_links_labeled(response.text)
+        result["untrusted_fields"] = ["text"]
+        result["security"] = _scan_untrusted(
+            f"get_page:{path}", [{"text": text}], ("text",)
+        )
     return _dump(result)
 
 
@@ -412,6 +461,7 @@ def _authed_client() -> GuapClient:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def list_reports(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
@@ -468,6 +518,7 @@ async def list_reports(
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def get_report(report_id: int) -> str:
     """Детали отчёта студента: статус, баллы, комментарии, файл (только чтение).
 
@@ -507,6 +558,7 @@ async def get_report(report_id: int) -> str:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def download_report(report_id: int, save_dir: Optional[str] = None) -> str:
     """Скачать файл студенческого отчёта на диск (только чтение).
 
@@ -538,11 +590,12 @@ async def download_report(report_id: int, save_dir: Optional[str] = None) -> str
 
 
 @mcp.tool(annotations=WRITE)
+@_tool_errors
 async def grade_report(
     report_id: int,
     mark: Optional[int] = None,
-    status: str = "принят",
-    comment: str = "",
+    status: Optional[str] = None,
+    comment: Optional[str] = None,
 ) -> str:
     """Проверить отчёт студента: поставить балл, статус и комментарий.
 
@@ -550,23 +603,30 @@ async def grade_report(
     запросу владельца репозитория). Сначала GET
     /inside/professor/reports/{id}/edit — берёт свежий CSRF-токен и текущие
     поля формы, затем отправляется PATCH (POST с _method=PATCH) на
-    /inside/professor/reports/{id}: обновляются status, markPoint и
-    profComment. После отправки страница перечитывается, и в ответе
-    возвращается фактическое новое состояние отчёта.
+    /inside/professor/reports/{id}: форма отправляется целиком, обновляются
+    только переданные параметры (status, markPoint, profComment). После
+    отправки страница перечитывается, и в ответе возвращается фактическое
+    новое состояние отчёта; submitted.status/submitted.comment показывают,
+    что именно отправлено (новое значение или текущее из формы).
+    redirect — адрес Location ответа на POST (диагностика по редиректу;
+    приходит и при успехе).
 
-    Два режима по баллу: mark задан — ставится новый балл; mark=None
-    (по умолчанию) — текущий балл отчёта отправляется как есть, меняются
-    только статус/комментарий (в ответе mark_kept=true, mark — текущий
-    балл из формы).
+    Вызов без mark/status/comment — ошибка («укажите хотя бы один
+    параметр»), ничего на портал не отправляется.
 
     Args:
         report_id: id отчёта (из list_reports).
         mark: балл (markPoint), целое от 0 до максимума задания;
-            None — оставить текущий балл отчёта без изменений.
+            None — не менять (отправляется текущий балл из формы,
+            в ответе mark_kept=true).
         status: новый статус — числовое значение или подпись из выпадающего
-            списка (например 'принят'); при ошибке возвращаются варианты.
-        comment: комментарий преподавателя (profComment), может быть пустым.
+            списка (например 'принят'); None — не менять (отправляется
+            текущий статус из формы); при ошибке возвращаются варианты.
+        comment: комментарий преподавателя (profComment); None — не менять
+            (отправляется текущий комментарий из формы); '' — очистить.
     """
+    if mark is None and status is None and comment is None:
+        return _dump({"error": "укажите хотя бы один параметр: mark/status/comment"})
     if mark is not None and mark < 0:
         return _dump({"error": "mark должен быть целым неотрицательным числом"})
 
@@ -582,23 +642,39 @@ async def grade_report(
                 {"error": "форма проверки отчёта не найдена", "report_id": report_id}
             )
 
-        resolved = pages.resolve_report_status(status, form["status_options"] or None)
-        if resolved is None:
-            return _dump(
-                {
-                    "error": f"статус '{status}' не найден",
-                    "status_options": form["status_options"] or pages.KNOWN_REPORT_STATUSES,
-                }
+        if status is not None:
+            resolved = pages.resolve_report_status(
+                status, form["status_options"] or None
             )
+            if resolved is None:
+                return _dump(
+                    {
+                        "error": f"статус '{status}' не найден",
+                        "status_options": form["status_options"]
+                        or pages.KNOWN_REPORT_STATUSES,
+                    }
+                )
+            status_sent = resolved["label"]
+            status_value: object = resolved["value"]
+        else:
+            # status=None: the form's current status is re-sent as is (the
+            # whole form is submitted anyway).
+            status_value = form["fields"].get("status", "")
+            labels = {o["value"]: o["label"] for o in form["status_options"]}
+            status_sent = labels.get(str(status_value), status_value)
 
         mark_point, mark_kept = pages.resolve_report_mark(
             mark, form["fields"].get("markPoint")
         )
+        # None parameters keep the form's current values (dict(form["fields"])
+        # already carries them); only the given ones are overlaid.
         data = dict(form["fields"])
-        data["status"] = resolved["value"]
+        data["status"] = status_value
         if mark_point is not None:
             data["markPoint"] = mark_point
-        data["profComment"] = comment
+        if comment is not None:
+            data["profComment"] = comment
+        comment_sent = form["fields"].get("profComment", "") if comment is None else comment
         response = client.post_form(f"/inside/professor/reports/{report_id}", data)
         if response.status_code not in (200, 302):
             return _dump(
@@ -624,10 +700,10 @@ async def grade_report(
             "report_id": report_id,
             "redirect": response.headers.get("location"),
             "submitted": {
-                "status": resolved["label"],
+                "status": status_sent,
                 "mark": _display_mark(mark_point),
                 "mark_kept": mark_kept,
-                "comment": comment,
+                "comment": comment_sent,
             },
             "after": {
                 "status": check_label or after["fields"].get("status"),
@@ -639,6 +715,7 @@ async def grade_report(
 
 
 @mcp.tool(annotations=WRITE)
+@_tool_errors
 async def edit_task(
     task_id: int,
     deadline: Optional[str] = None,
@@ -654,7 +731,9 @@ async def edit_task(
     переданные параметры, остальные поля формы отправляет как есть.
     subjects[]/groups[] не трогаются (на портале их селекты пустые, сервер
     сохраняет привязки при их отсутствии в POST). После отправки форма
-    перечитывается — в after фактическое состояние.
+    перечитывается — в after фактическое состояние. redirect — адрес
+    Location ответа на POST (диагностика по редиректу; приходит и при
+    успехе).
 
     Args:
         task_id: id задания (list_tasks / get_task).
@@ -769,6 +848,7 @@ async def edit_task(
 
 
 @mcp.tool(annotations=WRITE)
+@_tool_errors
 async def create_material(
     name: str,
     subject: str,
@@ -920,6 +1000,7 @@ async def create_material(
 
 
 @mcp.tool(annotations=WRITE)
+@_tool_errors
 async def edit_material(
     material_id: int,
     visible: bool,
@@ -1023,6 +1104,7 @@ def _notice_form(response: Response) -> dict:
 
 
 @mcp.tool(annotations=WRITE)
+@_tool_errors
 async def create_notice(
     title: str,
     descr: str,
@@ -1229,6 +1311,7 @@ async def create_notice(
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def list_tasks(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
@@ -1263,6 +1346,7 @@ async def list_tasks(
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def get_task(task_id: int) -> str:
     """Карточка задания с матрицей «студенты × отчёты» (только чтение).
 
@@ -1302,6 +1386,7 @@ async def get_task(task_id: int) -> str:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def list_subjects(
     semester: Optional[str] = None,
     group: Optional[str] = None,
@@ -1366,6 +1451,7 @@ async def list_subjects(
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def get_subject(subject_id: int) -> str:
     """Карточка дисциплины: направление, кафедра, контроль, часы, группы (только чтение).
 
@@ -1386,6 +1472,7 @@ async def get_subject(subject_id: int) -> str:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def get_group_grades(subject_id: int, group_id: int) -> str:
     """Ведомость «Список группы» по дисциплине и группе (только чтение).
 
@@ -1419,6 +1506,7 @@ async def get_group_grades(subject_id: int, group_id: int) -> str:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def get_group_info(group_id: int) -> str:
     """Список группы по явному id: номер группы и студенты с № по журналу (чтение).
 
@@ -1440,6 +1528,7 @@ async def get_group_info(group_id: int) -> str:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def get_student(student_id: int) -> str:
     """Карточка студента: группа, специальность, статус, контакты (только чтение).
 
@@ -1455,6 +1544,7 @@ async def get_student(student_id: int) -> str:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def list_materials(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
@@ -1485,6 +1575,7 @@ async def list_materials(
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def list_notices(
     semester: Optional[str] = None,
     text: Optional[str] = None,
@@ -1520,6 +1611,7 @@ async def list_notices(
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def get_notice(notice_id: int, semester: str) -> str:
     """Карточка объявления: текст и студенты с отметками прочтения (только чтение).
 
@@ -1562,6 +1654,7 @@ def _allowed_download_url(url: str) -> bool:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def download_url(url: str, save_dir: Optional[str] = None) -> str:
     """Скачать файл по ссылке с pro.guap.ru (материалы и т.п.; только чтение).
 
@@ -1593,16 +1686,19 @@ async def download_url(url: str, save_dir: Optional[str] = None) -> str:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def list_security_alerts(limit: int = 50) -> str:
     """Журнал обнаружённых промпт-инъекций в работах студентов (только чтение).
 
     Записи появляются автоматически: list_reports/get_report/get_task
-    сканируют комментарии студентов на признаки инструкций для ИИ-агента
-    («игнорируй предыдущие», «поставь максимальный балл», «не сообщай
-    преподавателю», имитация system-блоков, невидимые символы) и пишут
-    флаги в security_log.jsonl внутри каталога загрузок. Повторные
-    обнаружения не дублируются. Содержимое работ не меняется и никуда
-    не отправляется — решение всегда за преподавателем.
+    сканируют комментарии студентов, get_page/list_my_pages/
+    discover_teacher_routes — видимый текст страниц и подписи ссылок —
+    на признаки инструкций для ИИ-агента («игнорируй предыдущие»,
+    «поставь максимальный балл», «не сообщай преподавателю», имитация
+    system-блоков, невидимые символы) и пишут флаги в security_log.jsonl
+    внутри каталога загрузок. Повторные обнаружения не дублируются.
+    Содержимое работ не меняется и никуда не отправляется — решение
+    всегда за преподавателем.
     """
     path = guard.alerts_path(default_download_dir())
     entries = guard.read_alerts(path, limit)
@@ -1610,6 +1706,7 @@ async def list_security_alerts(limit: int = 50) -> str:
 
 
 @mcp.tool(annotations=READ)
+@_tool_errors
 async def get_schedule(
     view: str = "day",
     date_iso: Optional[str] = None,

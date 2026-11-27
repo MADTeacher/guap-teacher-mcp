@@ -8,9 +8,9 @@ re-read), so each happy path pins the exact request sequence recorded in
 portal.calls and, for the POST, the data keys that carry the change (CSRF
 token, method override, overlaid fields) plus a couple of replayed
 form fields to prove the whole form is submitted, not just the delta.
-All ids and names are synthetic (900001..., Иванов И. И.); for
-grade_report every call passes mark, status and comment explicitly —
-the default-argument behaviour is deliberately not pinned here.
+All ids and names are synthetic (900001..., Иванов И. И.); grade_report
+tests pass mark/status/comment explicitly except the two that pin its
+None-means-keep semantics (F09).
 """
 
 from __future__ import annotations
@@ -239,6 +239,42 @@ async def test_grade_report_rejects_negative_mark_before_any_request(call, porta
     )
     assert result == {"error": "mark должен быть целым неотрицательным числом"}
     assert portal.calls == []
+
+
+@pytest.mark.asyncio
+async def test_grade_report_without_arguments_changes_nothing(call, portal) -> None:
+    # No parameter at all: nothing is requested, nothing changes (F09).
+    result = await call("grade_report", report_id=REPORT_ID)
+    assert result == {
+        "error": "укажите хотя бы один параметр: mark/status/comment"
+    }
+    assert portal.calls == []
+
+
+@pytest.mark.asyncio
+async def test_grade_report_keeps_status_and_comment_when_only_mark_given(
+    call, portal
+) -> None:
+    # None means "keep" for status/comment too: only the mark is overlaid,
+    # the form's current status and comment are replayed as-is (F09).
+    portal.routes[REPORT_EDIT_PATH] = httpx.Response(200, text=fx.REPORT_EDIT_HTML)
+    portal.routes[REPORT_POST_PATH] = httpx.Response(302)
+    result = await call("grade_report", report_id=REPORT_ID, mark=8)
+    assert [(c["method"], c["path"]) for c in portal.calls] == [
+        ("GET", REPORT_EDIT_PATH),
+        ("POST", REPORT_POST_PATH),
+        ("GET", REPORT_EDIT_PATH),
+    ]
+    sent = portal.calls[1]["data"]
+    assert sent["markPoint"] == "8"  # the only overlaid field
+    assert sent["status"] == "1"  # the form's current status replayed
+    assert sent["profComment"] == ""  # the form's current comment replayed
+    assert result["submitted"] == {
+        "status": "ожидает проверки",  # label of the kept status value '1'
+        "mark": 8,
+        "mark_kept": False,
+        "comment": "",  # current comment from the form
+    }
 
 
 # --- edit_task --------------------------------------------------------------

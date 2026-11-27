@@ -145,7 +145,7 @@ def _soup(html: str) -> BeautifulSoup:
 
 
 def _cell_text(cell) -> str:
-    return re.sub(r"\s+", " ", _visible_text(cell)).strip()
+    return re.sub(r"\s+", " ", visible_text(cell)).strip()
 
 
 # Hidden-markup hygiene (prompt-injection defense): a student comment is
@@ -169,8 +169,13 @@ def _is_hidden(node: Tag) -> bool:
     return bool(_HIDDEN_STYLE_RE.search(style or ""))
 
 
-def _visible_text(node, separator: str = " ") -> str:
-    """get_text() that skips hidden subtrees (script/style/[hidden]/display:none)."""
+def visible_text(node, separator: str = " ", strip: bool = False) -> str:
+    """get_text() that skips hidden subtrees (script/style/[hidden]/display:none).
+
+    With strip=True every text node is stripped and empty ones are
+    skipped — the whitespace semantics of get_text(strip=True): no
+    indentation or blank entries around the rendered lines.
+    """
     parts: list[str] = []
 
     def walk(current) -> None:
@@ -180,7 +185,12 @@ def _visible_text(node, separator: str = " ") -> str:
                 current, (Comment, Declaration, Doctype, ProcessingInstruction)
             ):
                 return
-            parts.append(str(current))
+            text = str(current)
+            if strip:
+                text = text.strip()
+                if not text:
+                    return
+            parts.append(text)
             return
         if isinstance(current, Tag) and _is_hidden(current):
             return
@@ -484,7 +494,7 @@ def parse_h5_card(html: str) -> dict[str, str]:
     title_node = soup.select_one("h3.page__title") or soup.select_one("h3")
     fields: dict[str, str] = {}
     for h5 in soup.find_all("h5"):
-        text = re.sub(r"\s+", " ", _visible_text(h5)).strip()
+        text = re.sub(r"\s+", " ", visible_text(h5)).strip()
         if ":" in text:
             key, _, value = text.partition(":")
             fields[key.strip()] = value.strip()

@@ -26,6 +26,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from .client import GuapClient, is_state_changing
+from .pages import visible_text
 
 NUMERIC_SEGMENT = re.compile(r"/\d+(?=[/?#]|$)")
 
@@ -87,7 +88,7 @@ def extract_inside_links(html: str) -> set[str]:
 
 
 def extract_inside_links_labeled(html: str) -> list[dict[str, str]]:
-    """Collect /inside/* links with their anchor texts, sorted by path."""
+    """Collect /inside/* links with their visible anchor texts, sorted by path."""
     soup = BeautifulSoup(html, "html.parser")
     labeled: dict[str, str] = {}
     for anchor in soup.find_all("a", href=True):
@@ -97,7 +98,9 @@ def extract_inside_links_labeled(html: str) -> list[dict[str, str]]:
         path = _inside_path(href)
         if path is None:
             continue
-        text = anchor.get_text(" ", strip=True)
+        # The label goes to the model, so only visibly rendered text may
+        # carry it (a hidden span inside an anchor would leak otherwise).
+        text = visible_text(anchor, " ", strip=True)
         labeled.setdefault(path, text)
     return [{"path": p, "text": t} for p, t in sorted(labeled.items())]
 
