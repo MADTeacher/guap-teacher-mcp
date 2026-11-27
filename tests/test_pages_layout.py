@@ -7,6 +7,8 @@ empty or shifted data.
 """
 
 from guap_teacher_mcp.pages import (
+    NOTICE_STORE_ACTION_RE,
+    parse_form_fields,
     parse_group_grades,
     parse_materials,
     parse_notices,
@@ -272,3 +274,33 @@ def test_empty_table_is_not_a_warning() -> None:
     assert grades["rows"] == []
     assert grades["task_columns"] == ["ЛР №1"]
     assert "parse_warning" not in grades
+
+
+# F17: a single <select> without a marked option submits its first option
+# (browser behaviour, same as selected_value) instead of dropping out of
+# the POST as None.
+SELECT_WITHOUT_SELECTED_HTML = """
+<html><body>
+<form action="/inside/professor/notice/" method="post" enctype="multipart/form-data">
+  <input type="hidden" name="token" value="csrf-x"/>
+  <select name="types">
+    <option value="2">Лабораторная работа</option>
+    <option value="3">Курсовая работа</option>
+  </select>
+  <select name="subjects[]" multiple="multiple"></select>
+  <select name="empty"></select>
+</form>
+</body></html>
+"""
+
+
+def test_parse_form_fields_select_without_selected_uses_first_option() -> None:
+    data = parse_form_fields(SELECT_WITHOUT_SELECTED_HTML, NOTICE_STORE_ACTION_RE)
+    values = data["values"]
+    # single select without `selected`: the first option is what a browser
+    # would submit
+    assert values["types"] == "2"
+    assert data["selects"]["types"]["selected"] == "2"
+    # multi-selects and selects without options keep their behaviour
+    assert values["subjects[]"] == []
+    assert values["empty"] is None

@@ -1237,9 +1237,19 @@ def parse_form_fields(html: str, action_re: re.Pattern[str]) -> dict:
                 for option in node.find_all("option", selected=True)
             ]
             multiple = node.get("multiple") is not None
+            if multiple:
+                chosen: object = selected
+            elif selected:
+                chosen = selected[0]
+            else:
+                # A single select without a marked option submits its first
+                # option (browser behaviour, same as selected_value) — a
+                # None here would drop the field from the POST entirely.
+                first = node.find("option")
+                chosen = first.get("value", "") if first else None
             selects[name] = {
                 "multiple": multiple,
-                "selected": selected if multiple else (selected[0] if selected else None),
+                "selected": chosen,
                 "options": [
                     {"value": o.get("value", ""), "label": _cell_text(o)}
                     for o in node.find_all("option")
