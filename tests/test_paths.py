@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from guap_teacher_mcp import paths, server
+from guap_teacher_mcp import common, paths
 
 
 def test_env_override_wins(tmp_path, monkeypatch) -> None:
@@ -17,7 +17,7 @@ def test_default_is_cwd_dot_guap_mcp_tmp(tmp_path, monkeypatch) -> None:
 
 
 def test_server_uses_the_light_paths_module() -> None:
-    # The download dir is defined once in the package: server.py imports
+    # The download dir is defined once in the package: common.py imports
     # the helper from paths and keeps no own copy of it or of the literal.
-    assert server.default_download_dir is paths.default_download_dir
-    assert not hasattr(server, "DEFAULT_DOWNLOAD_DIR_NAME")
+    assert common.default_download_dir is paths.default_download_dir
+    assert not hasattr(common, "DEFAULT_DOWNLOAD_DIR_NAME")

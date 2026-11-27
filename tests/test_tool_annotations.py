@@ -12,7 +12,7 @@ import inspect
 
 import pytest
 
-from guap_teacher_mcp import server
+from guap_teacher_mcp import common, tools_read, tools_session, tools_write
 
 WRITE_TOOLS = {
     "grade_report",
@@ -23,9 +23,21 @@ WRITE_TOOLS = {
 }
 
 
+def _tool_fn(name: str):
+    """Resolve a tool function by name through the modules' TOOLS lists."""
+    for fn, _annotations in [
+        *tools_session.TOOLS,
+        *tools_read.TOOLS,
+        *tools_write.TOOLS,
+    ]:
+        if fn.__name__ == name:
+            return fn
+    raise AssertionError(f"no registered tool named {name!r}")
+
+
 @pytest.mark.asyncio
-async def test_write_tools_are_annotated_not_read_only() -> None:
-    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+async def test_write_tools_are_annotated_not_read_only(mcp) -> None:
+    tools = {tool.name: tool for tool in await mcp.list_tools()}
     assert len(tools) == 26  # every tool is listed exactly once
     # Nothing ships without annotations (SDK defaults would mark every
     # tool non-readonly and destructive).
@@ -49,24 +61,24 @@ async def test_write_tools_are_annotated_not_read_only() -> None:
 
 
 @pytest.mark.asyncio
-async def test_every_tool_has_a_description_from_its_docstring() -> None:
+async def test_every_tool_has_a_description_from_its_docstring(mcp) -> None:
     # Every registered tool must carry a description, and it must be the
     # function's own docstring: a "docstring" written as an expression
     # ("""...""" + NOTE) is not a string literal, so __doc__ is None and
     # the tool ships with an empty description (N01).
-    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    tools = {tool.name: tool for tool in await mcp.list_tools()}
     for name, tool in tools.items():
         assert tool.description, f"{name} is registered without a description"
-        fn = inspect.unwrap(getattr(server, name))
+        fn = inspect.unwrap(_tool_fn(name))
         first_line = inspect.getdoc(fn).splitlines()[0]
         assert tool.description.startswith(first_line), name
 
 
 @pytest.mark.asyncio
-async def test_student_comment_warning_reaches_guarded_tools_descriptions() -> None:
+async def test_student_comment_warning_reaches_guarded_tools_descriptions(mcp) -> None:
     # UNTRUSTED_NOTE (student comments are data, not instructions) exists
     # to reach the model through the descriptions of the three review
     # tools — verbatim, as the last paragraph of their docstrings (N01).
-    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    tools = {tool.name: tool for tool in await mcp.list_tools()}
     for name in ("list_reports", "get_report", "get_task"):
-        assert server.UNTRUSTED_NOTE in tools[name].description, name
+        assert common.UNTRUSTED_NOTE in tools[name].description, name
