@@ -169,8 +169,13 @@ def _is_hidden(node: Tag) -> bool:
     return bool(_HIDDEN_STYLE_RE.search(style or ""))
 
 
-def visible_text(node, separator: str = " ") -> str:
-    """get_text() that skips hidden subtrees (script/style/[hidden]/display:none)."""
+def visible_text(node, separator: str = " ", strip: bool = False) -> str:
+    """get_text() that skips hidden subtrees (script/style/[hidden]/display:none).
+
+    With strip=True every text node is stripped and empty ones are
+    skipped — the whitespace semantics of get_text(strip=True): no
+    indentation or blank entries around the rendered lines.
+    """
     parts: list[str] = []
 
     def walk(current) -> None:
@@ -180,7 +185,12 @@ def visible_text(node, separator: str = " ") -> str:
                 current, (Comment, Declaration, Doctype, ProcessingInstruction)
             ):
                 return
-            parts.append(str(current))
+            text = str(current)
+            if strip:
+                text = text.strip()
+                if not text:
+                    return
+            parts.append(text)
             return
         if isinstance(current, Tag) and _is_hidden(current):
             return

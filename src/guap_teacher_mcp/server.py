@@ -187,7 +187,7 @@ def _scan_untrusted(source: str, rows: list[dict], fields: tuple[str, ...]) -> d
 
 
 def _tool_errors(fn):
-    """Surface planned failures to the model as ToolError (F10).
+    """Surface planned failures to the model as ToolError.
 
     The SDK turns any other exception into a generic "Error executing
     tool <name>" and keeps the exception text server-side; ToolError is
@@ -277,7 +277,7 @@ async def list_my_pages() -> str:
     labeled = discover.extract_inside_links_labeled(response.text)
     result: dict[str, object] = {"name": name, "pages": labeled}
     # Menu labels come from a portal page: scan them like student content,
-    # but return the raw labels (no markup cutting — F05).
+    # but return the raw labels unchanged.
     result["untrusted_fields"] = ["name", "text"]
     result["security"] = _scan_untrusted(
         "list_my_pages",
@@ -317,8 +317,8 @@ async def discover_teacher_routes(
         result = discover.discover_routes(
             client, crawl=crawl, max_requests=max_requests
         )
-    # Route titles are portal page titles: scan them like student content
-    # (F05) — the routes themselves are returned as-is.
+    # Route titles are portal page titles: scan them like student content;
+    # the routes themselves are returned as-is.
     result["untrusted_fields"] = ["title"]
     result["security"] = _scan_untrusted(
         "discover_teacher_routes", result["routes"], ("title",)
@@ -348,7 +348,7 @@ async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
     with _authed_client() as client:
         # A refused action route (/remove, /copy, /create, ...) raises
         # PermissionError past the read-only boundary; _tool_errors maps
-        # it to ToolError like every other tool (F10).
+        # it to ToolError like every other tool.
         response = client.get(path)
 
     result = {
@@ -359,10 +359,10 @@ async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
     if response.status_code == 200 and "kc-form-login" not in response.text:
         soup = BeautifulSoup(response.text, "html.parser")
         title = discover.page_title(response.text)
-        # Hidden-markup hygiene + guard (F05): only visibly rendered text
-        # leaves the page, and the whole of it is scanned before it can
-        # reach the model.
-        text = pages.visible_text(soup, "\n")
+        # Hidden-markup hygiene + guard: only visibly rendered text leaves
+        # the page (without indentation noise), and the whole of it is
+        # scanned before it can reach the model.
+        text = pages.visible_text(soup, "\n", strip=True)
         result["title"] = title
         result["text"] = text[:excerpt_chars]
         result["text_truncated"] = len(text) > excerpt_chars
@@ -608,6 +608,8 @@ async def grade_report(
     отправки страница перечитывается, и в ответе возвращается фактическое
     новое состояние отчёта; submitted.status/submitted.comment показывают,
     что именно отправлено (новое значение или текущее из формы).
+    redirect — адрес Location ответа на POST (диагностика по редиректу;
+    приходит и при успехе).
 
     Вызов без mark/status/comment — ошибка («укажите хотя бы один
     параметр»), ничего на портал не отправляется.
@@ -729,7 +731,9 @@ async def edit_task(
     переданные параметры, остальные поля формы отправляет как есть.
     subjects[]/groups[] не трогаются (на портале их селекты пустые, сервер
     сохраняет привязки при их отсутствии в POST). После отправки форма
-    перечитывается — в after фактическое состояние.
+    перечитывается — в after фактическое состояние. redirect — адрес
+    Location ответа на POST (диагностика по редиректу; приходит и при
+    успехе).
 
     Args:
         task_id: id задания (list_tasks / get_task).
