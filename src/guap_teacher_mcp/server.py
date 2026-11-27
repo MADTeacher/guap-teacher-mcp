@@ -26,9 +26,11 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote
 
+import httpx
 from bs4 import BeautifulSoup
 from httpx import Response
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 from . import discover
 from . import guard
@@ -38,6 +40,27 @@ from .client import GuapClient, NotAuthenticatedError
 from guap_teacher_mcp import skills
 
 mcp = MCPServer("guap-teacher")
+
+# MCP annotations: protocol-level hints about what a tool does. Without
+# them the SDK defaults announce every tool as non-readonly and
+# destructive, making reads and writes indistinguishable to clients.
+# READ: pure portal reads, no portal data changes.
+READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+# WRITE: the five portal-mutating tools (explicit teacher consent required).
+WRITE = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=False,
+)
+# AUTH: authenticate changes local state (the session file) without
+# destroying anything.
+AUTH = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=True,
+)
 
 MAX_PAGE_EXCERPT = 4000
 MAX_MATERIAL_SIZE = 8 * 1024 * 1024  # portal-side upload limit
@@ -55,6 +78,59 @@ def default_download_dir() -> Path:
     return Path(env) if env else Path.cwd() / DEFAULT_DOWNLOAD_DIR_NAME
 
 FILENAME_IN_CD = re.compile(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)\"?", re.IGNORECASE)
+
+# Windows reserved device names (COM/LPT also with superscript digits).
+_RESERVED = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "CONIN$",
+        "CONOUT$",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+        *(f"COM{s}" for s in "\u00b9\u00b2\u00b3"),
+        *(f"LPT{s}" for s in "\u00b9\u00b2\u00b3"),
+    }
+)
+
+# Characters Windows forbids in file names, plus invisible bidi controls
+# that could disguise an extension or a trailing dot.
+_UNSAFE_NAME_CHARS = re.compile(r"[<>:\"|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]")
+
+
+def _safe_target(out_dir: Path, raw_name: str) -> Path:
+    """Resolve a response-provided file name to a plain file inside out_dir.
+
+    URL-decodes the name, strips any path and query parts, replaces the
+    characters Windows forbids (and bidi controls) with "_", neutralizes
+    reserved device names and verifies that the result cannot escape
+    out_dir (defense in depth behind the stripping above).
+    """
+    name = unquote(raw_name).split("?", 1)[0].replace("\\", "/").rsplit("/", 1)[-1]
+    name = _UNSAFE_NAME_CHARS.sub("_", name).strip(" .") or "download.bin"
+    if name.split(".")[0].strip().upper() in _RESERVED:
+        name = "_" + name
+    target = (out_dir / name).resolve()
+    if not target.is_relative_to(out_dir.resolve()):
+        raise ValueError(f"unsafe filename: {raw_name!r}")
+    return target
+
+
+def _save_download(out_dir: Path, response: Response, fallback_name: str) -> Path:
+    """Write a download response into out_dir under a safe file name.
+
+    The name comes from the Content-Disposition header (FILENAME_IN_CD) or
+    from fallback_name; it always resolves through _safe_target, so a name
+    suggested by a response can never move the file outside out_dir.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    match = FILENAME_IN_CD.search(response.headers.get("content-disposition", ""))
+    raw_name = match.group(1).strip('"') if match else fallback_name
+    target = _safe_target(out_dir, raw_name)
+    target.write_bytes(response.content)
+    return target
 
 
 def _get_client() -> GuapClient:
@@ -108,7 +184,7 @@ def _scan_untrusted(source: str, rows: list[dict], fields: tuple[str, ...]) -> d
     return section
 
 
-@mcp.tool()
+@mcp.tool(annotations=AUTH)
 async def authenticate(timeout_s: int = 180, headless: bool = False) -> str:
     """Войти в Личный кабинет ГУАП (pro.guap.ru) через браузер.
 
@@ -127,7 +203,7 @@ async def authenticate(timeout_s: int = 180, headless: bool = False) -> str:
     return _dump(result)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def check_auth_status() -> str:
     """Проверить, жива ли сохранённая сессия pro.guap.ru.
 
@@ -153,7 +229,7 @@ async def check_auth_status() -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_my_pages() -> str:
     """Показать стартовую страницу кабинета (/inside/profile): ФИО и все видимые разделы.
 
@@ -178,7 +254,7 @@ async def list_my_pages() -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def discover_teacher_routes(
     max_requests: int = 40, crawl: bool = False
 ) -> str:
@@ -206,7 +282,7 @@ async def discover_teacher_routes(
     return _dump(result)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
     """Загрузить любую внутреннюю страницу кабинета и вернуть её текст и ссылки.
 
@@ -326,7 +402,7 @@ def _authed_client() -> GuapClient:
     return client
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_reports(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
@@ -382,7 +458,7 @@ async def list_reports(
     return _dump(data)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_report(report_id: int) -> str:
     """Детали отчёта студента: статус, баллы, комментарии, файл (только чтение).
 
@@ -421,7 +497,7 @@ async def get_report(report_id: int) -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def download_report(report_id: int, save_dir: Optional[str] = None) -> str:
     """Скачать файл студенческого отчёта на диск (только чтение).
 
@@ -429,6 +505,10 @@ async def download_report(report_id: int, save_dir: Optional[str] = None) -> str
     заголовка Content-Disposition; по умолчанию сохраняется в
     <workspace>/.guap_mcp_tmp (переопределяется GUAP_DOWNLOAD_DIR) —
     файлы не покидают workspace.
+
+    Args:
+        save_dir: каталог для сохранения; None — <workspace>/.guap_mcp_tmp
+            (переопределяется GUAP_DOWNLOAD_DIR).
     """
     out_dir = Path(save_dir) if save_dir else default_download_dir()
     with _authed_client() as client:
@@ -437,18 +517,7 @@ async def download_report(report_id: int, save_dir: Optional[str] = None) -> str
         return _dump(
             {"error": f"HTTP {response.status_code}", "report_id": report_id}
         )
-
-    filename = None
-    content_disposition = response.headers.get("content-disposition", "")
-    match = FILENAME_IN_CD.search(content_disposition)
-    if match:
-        filename = unquote(match.group(1)).strip('"')
-    if not filename:
-        filename = f"report_{report_id}.bin"
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    target = out_dir / filename
-    target.write_bytes(response.content)
+    target = _save_download(out_dir, response, f"report_{report_id}.bin")
     return _dump(
         {
             "report_id": report_id,
@@ -459,7 +528,7 @@ async def download_report(report_id: int, save_dir: Optional[str] = None) -> str
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def grade_report(
     report_id: int,
     mark: Optional[int] = None,
@@ -559,7 +628,7 @@ async def grade_report(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def edit_task(
     task_id: int,
     deadline: Optional[str] = None,
@@ -688,7 +757,7 @@ async def edit_task(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def create_material(
     name: str,
     subject: str,
@@ -804,7 +873,7 @@ async def create_material(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def edit_material(
     material_id: int,
     visible: bool,
@@ -903,7 +972,7 @@ def _notice_form(response: Response) -> dict:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def create_notice(
     title: str,
     descr: str,
@@ -1076,7 +1145,7 @@ async def create_notice(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_tasks(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
@@ -1110,7 +1179,7 @@ async def list_tasks(
     return _dump(pages.parse_tasks(response.text, filters))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_task(task_id: int) -> str:
     """Карточка задания с матрицей «студенты × отчёты» (только чтение).
 
@@ -1149,7 +1218,7 @@ async def get_task(task_id: int) -> str:
         return _dump(result)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_subjects(
     semester: Optional[str] = None,
     group: Optional[str] = None,
@@ -1213,7 +1282,7 @@ async def list_subjects(
     return _dump(data)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_subject(subject_id: int) -> str:
     """Карточка дисциплины: направление, кафедра, контроль, часы, группы (только чтение).
 
@@ -1233,7 +1302,7 @@ async def get_subject(subject_id: int) -> str:
     return _dump(result)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_group_grades(subject_id: int, group_id: int) -> str:
     """Ведомость «Список группы» по дисциплине и группе (только чтение).
 
@@ -1266,7 +1335,7 @@ async def get_group_grades(subject_id: int, group_id: int) -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_group_info(group_id: int) -> str:
     """Список группы по явному id: номер группы и студенты с № по журналу (чтение).
 
@@ -1287,7 +1356,7 @@ async def get_group_info(group_id: int) -> str:
     return _dump({"group_id": group_id, **pages.parse_group_info(response.text)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_student(student_id: int) -> str:
     """Карточка студента: группа, специальность, статус, контакты (только чтение).
 
@@ -1302,7 +1371,7 @@ async def get_student(student_id: int) -> str:
     return _dump({"student_id": student_id, **pages.parse_student_profile(response.text)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_materials(
     semester: Optional[str] = None,
     subject: Optional[str] = None,
@@ -1332,7 +1401,7 @@ async def list_materials(
     return _dump(pages.parse_materials(response.text, filters))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_notices(
     semester: Optional[str] = None,
     text: Optional[str] = None,
@@ -1367,7 +1436,7 @@ async def list_notices(
     return _dump(pages.parse_notices(response.text, filters))
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_notice(notice_id: int, semester: str) -> str:
     """Карточка объявления: текст и студенты с отметками прочтения (только чтение).
 
@@ -1392,7 +1461,20 @@ async def get_notice(notice_id: int, semester: str) -> str:
     return _dump(result)
 
 
-@mcp.tool()
+def _allowed_download_url(url: str) -> bool:
+    """Accept only portal paths and https://pro.guap.ru absolute URLs.
+
+    The host is compared exactly (parsed, lower-cased), so lookalike hosts
+    such as pro.guap.ru.evil.example or URLs that merely mention the portal
+    (evil.example/?next=https://pro.guap.ru) are refused.
+    """
+    parsed = httpx.URL(url)
+    if parsed.scheme or parsed.host:
+        return parsed.scheme == "https" and parsed.host == "pro.guap.ru"
+    return parsed.path.startswith("/")
+
+
+@mcp.tool(annotations=READ)
 async def download_url(url: str, save_dir: Optional[str] = None) -> str:
     """Скачать файл по ссылке с pro.guap.ru (материалы и т.п.; только чтение).
 
@@ -1400,21 +1482,20 @@ async def download_url(url: str, save_dir: Optional[str] = None) -> str:
     list_materials). Имя файла — из Content-Disposition, сохранение в
     <workspace>/.guap_mcp_tmp (или save_dir; переопределяется
     GUAP_DOWNLOAD_DIR) — файлы не покидают workspace.
+
+    Args:
+        save_dir: каталог для сохранения; None — <workspace>/.guap_mcp_tmp
+            (переопределяется GUAP_DOWNLOAD_DIR).
     """
-    if "pro.guap.ru" not in url and not url.startswith("/"):
+    if not _allowed_download_url(url):
         return _dump({"error": "разрешены только ссылки pro.guap.ru"})
     out_dir = Path(save_dir) if save_dir else default_download_dir()
     with _authed_client() as client:
         response = client.get(url)
     if response.status_code != 200:
         return _dump({"error": f"HTTP {response.status_code}", "url": url})
-    match = FILENAME_IN_CD.search(response.headers.get("content-disposition", ""))
-    filename = unquote(match.group(1)).strip('"') if match else None
-    if not filename:
-        filename = url.rstrip("/").rsplit("/", 1)[-1] or "download.bin"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    target = out_dir / filename
-    target.write_bytes(response.content)
+    fallback = url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] or "download.bin"
+    target = _save_download(out_dir, response, fallback)
     return _dump(
         {
             "url": url,
@@ -1424,7 +1505,7 @@ async def download_url(url: str, save_dir: Optional[str] = None) -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def list_security_alerts(limit: int = 50) -> str:
     """Журнал обнаружённых промпт-инъекций в работах студентов (только чтение).
 
@@ -1441,7 +1522,7 @@ async def list_security_alerts(limit: int = 50) -> str:
     return _dump({"alerts_log": str(path), "count": len(entries), "alerts": entries})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def get_schedule(
     view: str = "day",
     date_iso: Optional[str] = None,

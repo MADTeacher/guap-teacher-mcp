@@ -25,13 +25,32 @@ class NotAuthenticatedError(RuntimeError):
     """Raised when an action requires a stored session that is missing."""
 
 
+class _PortalCookies(httpx.Auth):
+    """Attach the session cookie only to requests aimed at the portal host.
+
+    A client-level Cookie header would ride along on every request, so a
+    foreign download URL would receive the teacher's session cookies
+    (portal cabinet + SSO). With this auth flow, a request to any other
+    host goes out without them.
+    """
+
+    def __init__(self, cookie: str):
+        self._cookie = cookie
+
+    def auth_flow(self, request: httpx.Request):
+        if request.url.host == "pro.guap.ru":
+            request.headers["Cookie"] = self._cookie
+        yield request
+
+
 class GuapClient:
     """Cookie-authenticated HTTP client for /inside/* pages."""
 
     def __init__(self, cookie: str):
         self._client = httpx.Client(
             base_url=BASE_URL,
-            headers={"Cookie": cookie, "User-Agent": USER_AGENT},
+            auth=_PortalCookies(cookie),
+            headers={"User-Agent": USER_AGENT},
             timeout=30.0,
             follow_redirects=False,
         )

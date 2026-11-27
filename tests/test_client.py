@@ -103,3 +103,28 @@ def test_check_session_network_error() -> None:
     assert valid is False
     assert status.startswith("network error:")
     assert "network down" in status
+
+
+def test_cookie_is_sent_only_to_portal_host() -> None:
+    # The session cookie must never ride along to a foreign host (F02).
+    # httpx applies the client auth at send time; build_request + one pass
+    # of the auth flow mirrors exactly what a real send would put on the
+    # wire, without any network.
+    client = GuapClient("PHPSESSID=SECRET")
+
+    def built_request(url: str) -> httpx.Request:
+        request = client._client.build_request("GET", url)
+        next(client._client.auth.auth_flow(request))
+        return request
+
+    foreign_urls = [
+        "https://pro.guap.ru.evil.example/x",
+        "https://evil.example/pro.guap.ru/x",
+        "https://evil.example/?next=https://pro.guap.ru",
+    ]
+    for url in foreign_urls:
+        request = built_request(url)
+        assert "cookie" not in request.headers, url
+    request = built_request("https://pro.guap.ru/inside/profile")
+    assert request.headers["cookie"] == "PHPSESSID=SECRET"
+    client.close()
