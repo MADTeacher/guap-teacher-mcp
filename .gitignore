@@ -30,6 +30,7 @@ session.json
 .tmp_protocol/
 *.orig
 *.rej
+.agents-artifacts
 
 # Local ZCode state (skills stubs under .zcode/skills/ ARE tracked)
 .zcode/config.json
