@@ -8,6 +8,7 @@ from guap_teacher_mcp.discover import (
     discover_routes,
     extract_inside_links,
     extract_inside_links_labeled,
+    is_crawl_skipped,
     normalize_pattern,
     page_title,
 )
@@ -168,4 +169,62 @@ def test_discover_routes_never_queues_action_links(monkeypatch) -> None:
     assert statuses["/inside/professor/materials"] == 404
     assert statuses["/inside/professor/tasks/{id}/show"] == 404
     assert result["requests_done"] == 3
+    assert "never requested" in result["hint"]
+
+
+def test_is_crawl_skipped_names_files_and_unserved_sections() -> None:
+    # File answers: the assignment file (hash instead of an id), report
+    # downloads, material files.
+    assert is_crawl_skipped("/inside/professor/tasks/abc123def456/download")
+    assert is_crawl_skipped("/inside/professor/reports/900001/download")
+    assert is_crawl_skipped("/inside/professor/materials/28/900003/file")
+    # OP summaries and mark statistics: the root and everything below it.
+    for path in ("/inside/summary", "/inside/summary/28", "/inside/evaluation/stats"):
+        assert is_crawl_skipped(path), path
+    # Ordinary pages stay crawlable — a look-alike prefix is not a section.
+    for path in (
+        "/inside/professor/tasks",
+        "/inside/professor/tasks/900001/show",
+        "/inside/summaries",
+        "/inside/evaluation-form",
+        "/inside/professor/materials/900003/file-archive",
+    ):
+        assert not is_crawl_skipped(path), path
+    # The path is percent-decoded first: an encoded bypass is still skipped.
+    assert is_crawl_skipped("/inside/evaluation%2Fstats")
+    assert is_crawl_skipped("/inside/professor/reports/900001/%64ownload")
+
+
+def test_discover_routes_never_queues_files_and_unserved_sections(monkeypatch) -> None:
+    # A crawl lists file links and the sections the server does not serve
+    # (status 0) but never requests them: only ordinary pages are probed.
+    monkeypatch.setattr("guap_teacher_mcp.discover.time.sleep", lambda _s: None)
+    start_page = """
+<html><body>
+  <a href="/inside/professor/tasks">Задания</a>
+  <a href="/inside/professor/tasks/abc123def456/download?w=1">Файл задания</a>
+  <a href="/inside/professor/reports/900001/download">Скачать отчёт</a>
+  <a href="/inside/professor/materials/28/900003/file">Материал</a>
+  <a href="/inside/summary/28">Сводка ОП</a>
+  <a href="/inside/evaluation/stats">Статистика оценок</a>
+</body></html>
+"""
+    client = FakeClient({"/inside/profile": httpx.Response(200, text=start_page)})
+    result = discover_routes(client, crawl=True, max_requests=10)
+
+    assert [c["path"] for c in client.calls] == [
+        "/inside/profile",
+        "/inside/professor/tasks",
+    ]
+    statuses = {r["pattern"]: r["status"] for r in result["routes"]}
+    assert statuses["/inside/professor/tasks"] == 404  # probed (unregistered)
+    for seen_only in (
+        "/inside/professor/tasks/abc123def456/download",
+        "/inside/professor/reports/{id}/download",
+        "/inside/professor/materials/{id}/{id}/file",
+        "/inside/summary/{id}",
+        "/inside/evaluation/stats",
+    ):
+        assert statuses[seen_only] == 0, seen_only
+    assert result["requests_done"] == 2
     assert "never requested" in result["hint"]

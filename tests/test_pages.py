@@ -4,6 +4,7 @@ from guap_teacher_mcp.pages import (
     parse_filter_options,
     parse_h5_card,
     parse_materials,
+    parse_notices,
     parse_reports,
     parse_schedule,
     parse_subjects,
@@ -119,7 +120,7 @@ CARD_HTML = """
 SCHEDULE_WEEK_HTML = """
 <html><body>
 <select name="group"><option value="0">Все</option><option value="7432">0001</option></select>
-<select name="teacher"><option value="0">Все</option><option value="40734">Петров П. П.</option></select>
+<select name="teacher"><option value="0">Все</option><option value="40734">Петров П. П.</option><option value="40735">Сидоров С. С.</option></select>
 <table>
   <tr><th>Пара</th><th>Время</th><th>Пн - 09.11</th><th>Вт - 10.11</th></tr>
   <tr><td>1</td><td>09:30 - 11:00</td>
@@ -222,6 +223,44 @@ def test_parse_h5_card() -> None:
     assert data["title"] == "Алгоритмы и структуры данных"
     assert data["fields"]["Тип контроля"] == "Экзамен"
     assert data["fields"]["Направление"].startswith("09.04.03")
+
+
+# A subject card as the portal renders it since 2026-11 (verified
+# 2026-11-27): the name sits in <h4 class="fw-semibold"> — there is no h3
+# on the page — and the h5 «Группы» line is empty (a script fills it in
+# the browser); the groups are only present as links of the card.
+SUBJECT_CARD_H4_TITLE_HTML = """
+<html><body>
+<h4 class="fw-semibold">Алгоритмы и структуры данных</h4>
+<h5>Группы: </h5>
+<h4>Ведомости</h4>
+<table class="table table-bordered table-striped">
+  <tr><th>Группа</th><th>Действия</th></tr>
+  <tr><td><a target="_blank" href="/inside/groups/7432/info">0001</a></td>
+      <td><a target="_blank" href="/inside/groups/3419390/7432">Печать</a></td></tr>
+  <tr><td><a target="_blank" href="/inside/groups/7433/info">0002</a></td>
+      <td><a target="_blank" href="/inside/groups/3419390/7433">Печать</a></td></tr>
+</table>
+</body></html>
+"""
+
+
+def test_parse_h5_card_title_falls_back_to_h4_fw_semibold() -> None:
+    # h3.page__title still wins, then any h3; the last resort is the
+    # <h4 class="fw-semibold"> the subject card uses for its name.
+    assert parse_h5_card(SUBJECT_CARD_H4_TITLE_HTML)["title"] == (
+        "Алгоритмы и структуры данных"
+    )
+    assert parse_h5_card(CARD_HTML)["title"] == "Алгоритмы и структуры данных"
+    # an ordinary h4 (a block caption such as «Ведомости») is not a title
+    plain_h4 = SUBJECT_CARD_H4_TITLE_HTML.replace(' class="fw-semibold"', "")
+    assert plain_h4 != SUBJECT_CARD_H4_TITLE_HTML
+    assert parse_h5_card(plain_h4)["title"] is None
+    # an h3 beats the h4
+    both = SUBJECT_CARD_H4_TITLE_HTML.replace(
+        "<body>", '<body><h3 class="page__title">Карточка</h3>'
+    )
+    assert parse_h5_card(both)["title"] == "Карточка"
 
 
 def test_parse_schedule_week_cells_and_filters() -> None:
@@ -349,6 +388,59 @@ def test_parse_reports_filters_param() -> None:
     assert set(data["filter_options"]) == {"status"}
 
 
+TEACHER_SELECT_HTML = """
+<select name="teacher"><option value="0">Все</option><option value="40734">Петров П. П.</option>
+  <option value="40735">Сидоров С. С.</option></select>
+"""
+
+
+def test_parse_filter_options_query_matches_label_or_value() -> None:
+    html = SCHEDULE_WEEK_HTML + TEACHER_SELECT_HTML
+    # by label, case-insensitive
+    assert parse_filter_options(html, only=["teacher"], query="петр") == {
+        "teacher": [{"value": "40734", "label": "Петров П. П."}]
+    }
+    # by value: a digit run shared by two ids keeps both
+    assert [o["value"] for o in parse_filter_options(html, ["teacher"], "073")["teacher"]] == [
+        "40734",
+        "40735",
+    ]
+    # by value: an exact id
+    assert parse_filter_options(html, ["teacher"], query="40735") == {
+        "teacher": [{"value": "40735", "label": "Сидоров С. С."}]
+    }
+    # nothing fits: the filter stays, with no options
+    assert parse_filter_options(html, ["teacher"], query="нет такого") == {"teacher": []}
+    # off by default: None, "" and blanks keep every option
+    full = parse_filter_options(html, ["teacher"])
+    assert len(full["teacher"]) == 3
+    assert parse_filter_options(html, ["teacher"], "") == full
+    assert parse_filter_options(html, ["teacher"], "   ") == full
+    assert parse_filter_options(html) == parse_filter_options(html, query=None)
+    # `only` still decides which filters are there at all
+    assert parse_filter_options(html, [], "петр") == {}
+    assert "group" not in parse_filter_options(html, ["teacher"], "петр")
+
+
+def test_list_parsers_narrow_filter_options_with_query() -> None:
+    html = SCHEDULE_WEEK_HTML + TEACHER_SELECT_HTML
+    kept = [{"value": "40735", "label": "Сидоров С. С."}]
+    for parser in (
+        parse_reports,
+        parse_tasks,
+        parse_materials,
+        parse_notices,
+        parse_schedule,
+    ):
+        # query is keyword-only: the second positional argument stays
+        # `filters` (tools_write._listing_rows passes it positionally)
+        data = parser(html, ["teacher"], query="сидор")
+        assert data["filter_options"] == {"teacher": kept}, parser.__name__
+        # without a query every option is kept
+        data = parser(html, ["teacher"])
+        assert len(data["filter_options"]["teacher"]) == 3, parser.__name__
+
+
 STUDENT_PROFILE_HTML = """
 <html><body>
 <nav><a href="/inside/profile">Профиль</a></nav>
@@ -442,18 +534,22 @@ def test_parse_task_card() -> None:
     assert second["mark"] is None and second["status"] == "ожидает проверки"
     assert second["download_url"] == "/inside/professor/reports/5697049/download"
 
+    # no group tabs on this fixture: group_id is None, the «Оценка» cells
+    # are empty -> status None
     assert data["students"] == [
-        {"student": "Кузнецов К. К.", "student_id": 900003},
-        {"student": "Смирнов С. С.", "student_id": 900004},
-        {"student": "Попов П. П.", "student_id": 900005},
+        {"student": "Кузнецов К. К.", "student_id": 900003, "group_id": None, "status": None},
+        {"student": "Смирнов С. С.", "student_id": 900004, "group_id": None, "status": None},
+        {"student": "Попов П. П.", "student_id": 900005, "group_id": None, "status": None},
     ]
-    # not_submitted = course students minus the submitted-reports table;
-    # create links exist for EVERY student (upload action), so they must
-    # not be treated as "hasn't submitted" markers.
+    # not_submitted = no report row AND an empty «Оценка» cell. Кузнецов is
+    # in the reports table; create links exist for EVERY student (upload
+    # action), so they must not be treated as "hasn't submitted" markers.
     assert data["not_submitted"] == [
-        {"student": "Смирнов С. С.", "student_id": 900004},
-        {"student": "Попов П. П.", "student_id": 900005},
+        {"student": "Смирнов С. С.", "student_id": 900004, "group_id": None, "status": None},
+        {"student": "Попов П. П.", "student_id": 900005, "group_id": None, "status": None},
     ]
+    # no rel="next" link on this fixture -> the reports table is one page
+    assert data["next_url"] is None
     # no .../tasks/{hash}/download anchor on this fixture -> None
     assert data["assignment_file_url"] is None
 
@@ -509,6 +605,221 @@ def test_parse_task_card_assignment_file_from_show_page() -> None:
         data["assignment_file_url"]
         == "/inside/professor/tasks/abc123def456/download"
     )
+
+
+# Task card of the tabbed layout (verified 2026-11-27): one students table
+# per group inside its .tab-pane#sel{gid} with a ready status in the
+# «Оценка» cell, and the reports table paginated by 50 rows — the way to
+# the next page is the rel="next" link (perPage is ignored by the portal).
+TASK_SHOW_TABS_HTML = """
+<html><body>
+<h3 class="fw-lighter">ЛР</h3>
+<h5 class="fw-bold">Дисциплина:
+    <a class="fw-light" href="/inside/subjects/3423947">
+        Распределенные информационные системы (0003МКз)</a></h5>
+<h5>Макс. баллы за задание: 10</h5>
+<ul class="nav nav-tabs" role="tablist">
+  <li class="nav-item"><a class="nav-link active" data-bs-toggle="tab" href="#sel7432">0001</a></li>
+  <li class="nav-item"><a class="nav-link" data-bs-toggle="tab" href="#sel7433">0002</a></li>
+</ul>
+<div class="tab-content">
+  <div class="tab-pane fade show active" id="sel7432" role="tabpanel">
+    <table class="table table-bordered">
+      <tr><th>п.н.</th><th>ФИО</th><th>Оценка</th><th>Загрузить отчет</th></tr>
+      <tr><td>1</td><td>Кузнецов К. К. (Зачислен)</td>
+          <td class="text-center"><span class="text-success">Принят, 5 баллов</span></td>
+          <td><a href="/inside/professor/reports/187689/900003/create">создать</a></td></tr>
+      <tr><td>2</td><td>Смирнов С. С. (Зачислен)</td><td></td>
+          <td><a href="/inside/professor/reports/187689/900004/create">создать</a></td></tr>
+    </table>
+  </div>
+  <div class="tab-pane fade" id="sel7433" role="tabpanel">
+    <table class="table table-bordered">
+      <tr><th>п.н.</th><th>ФИО</th><th>Оценка</th><th>Загрузить отчет</th></tr>
+      <tr><td>1</td><td>Попов П. П. (Зачислен)</td>
+          <td class="text-center"><span class="text-warning">Ожидает проверки</span></td>
+          <td><a href="/inside/professor/reports/187689/900005/create">создать</a></td></tr>
+      <tr><td>2</td><td>Новиков Н. Н. (Зачислен)</td><td></td>
+          <td><a href="/inside/professor/reports/187689/900011/create">создать</a></td></tr>
+    </table>
+  </div>
+</div>
+<a href="/inside/professor/tasks/28/187689/edit">Редактировать</a>
+<table class="table table-bordered table-striped">
+  <tr><th>Студент</th><th>Статус</th><th>Дата загрузки</th><th>Дата проверки</th>
+      <th>Комментарий студента</th><th>Комментарий преподавателя</th><th>Действия</th></tr>
+  <tr>
+    <td><a href="/inside/profile/900005?referer=task">Попов П. П.</a></td>
+    <td class="text-center"><span class="text-warning">ожидает проверки</span></td>
+    <td>02:14:58 01.10.2026</td><td></td><td></td><td></td>
+    <td class="text-center"><div class="btn-group">
+        <a title="Смотреть отчет" href="/inside/professor/reports/5697050/edit"><i class="fa fa-eye"></i></a>
+        <a title="Скачать отчет" href="/inside/professor/reports/5697050/download" target="_blank"><i class="fa fa-download"></i></a>
+    </div></td>
+  </tr>
+</table>
+<ul class="pagination justify-content-center">
+  <li class="page-item disabled"><span class="page-link">&laquo;</span></li>
+  <li class="page-item active"><span class="page-link">1</span></li>
+  <li class="page-item"><a class="page-link" href="/inside/professor/tasks/187689/show?page=2">2</a></li>
+  <li class="page-item"><a class="page-link" rel="next"
+      href="/inside/professor/tasks/187689/show?page=2" aria-label="Next">&raquo;</a></li>
+</ul>
+</body></html>
+"""
+
+# Last page of the same reports table: no rel="next" link any more. The
+# first row repeats a report already seen on page 1 (rows shift between
+# page fetches), the second is new.
+TASK_SHOW_TABS_PAGE2_HTML = """
+<html><body>
+<h3 class="fw-lighter">ЛР</h3>
+<table class="table table-bordered table-striped">
+  <tr><th>Студент</th><th>Статус</th><th>Дата загрузки</th><th>Дата проверки</th>
+      <th>Комментарий студента</th><th>Комментарий преподавателя</th><th>Действия</th></tr>
+  <tr>
+    <td><a href="/inside/profile/900005?referer=task">Попов П. П.</a></td>
+    <td class="text-center"><span class="text-warning">ожидает проверки</span></td>
+    <td>02:14:58 01.10.2026</td><td></td><td></td><td></td>
+    <td class="text-center"><div class="btn-group">
+        <a title="Смотреть отчет" href="/inside/professor/reports/5697050/edit"><i class="fa fa-eye"></i></a>
+        <a title="Скачать отчет" href="/inside/professor/reports/5697050/download" target="_blank"><i class="fa fa-download"></i></a>
+    </div></td>
+  </tr>
+  <tr>
+    <td><a href="/inside/profile/900003?referer=task">Кузнецов К. К.</a></td>
+    <td class="text-center"><span class="text-success">принят (5 баллов)</span></td>
+    <td>09:00:00 05.09.2026</td><td>10:00:00 06.09.2026</td>
+    <td></td><td>хорошо</td>
+    <td class="text-center"><div class="btn-group">
+        <a title="Смотреть отчет" href="/inside/professor/reports/5668001/edit"><i class="fa fa-eye"></i></a>
+        <a title="Скачать отчет" href="/inside/professor/reports/5668001/download" target="_blank"><i class="fa fa-download"></i></a>
+    </div></td>
+  </tr>
+</table>
+<ul class="pagination justify-content-center">
+  <li class="page-item"><a class="page-link" rel="previous"
+      href="/inside/professor/tasks/187689/show?page=1">&laquo;</a></li>
+  <li class="page-item"><a class="page-link" href="/inside/professor/tasks/187689/show?page=1">1</a></li>
+  <li class="page-item active"><span class="page-link">2</span></li>
+  <li class="page-item disabled"><span class="page-link">&raquo;</span></li>
+</ul>
+</body></html>
+"""
+
+
+def test_parse_task_card_collects_students_from_all_group_tabs() -> None:
+    from guap_teacher_mcp.pages import parse_task_card
+
+    data = parse_task_card(TASK_SHOW_TABS_HTML)
+    # every group tab contributes its students: group_id comes from the
+    # tab pane id (sel{gid}), status from the «Оценка» cell (None = empty)
+    assert data["students"] == [
+        {"student": "Кузнецов К. К.", "student_id": 900003, "group_id": 7432, "status": "Принят, 5 баллов"},
+        {"student": "Смирнов С. С.", "student_id": 900004, "group_id": 7432, "status": None},
+        {"student": "Попов П. П.", "student_id": 900005, "group_id": 7433, "status": "Ожидает проверки"},
+        {"student": "Новиков Н. Н.", "student_id": 900011, "group_id": 7433, "status": None},
+    ]
+    # only the first 50 rows of the reports table are on this page, and
+    # the profile link carries a query string (the id still parses)
+    assert [(r["student_id"], r["report_id"]) for r in data["reports"]] == [
+        (900005, 5697050)
+    ]
+    assert data["next_url"] == "/inside/professor/tasks/187689/show?page=2"
+    # Кузнецов's report row is on page 2 only, but his «Оценка» cell is
+    # filled: he is not reported as "hasn't submitted".
+    assert [s["student_id"] for s in data["not_submitted"]] == [900004, 900011]
+    assert "parse_warning" not in data
+    assert data["manage"]["edit_url"] == "/inside/professor/tasks/28/187689/edit"
+
+
+def test_parse_task_reports_page_follows_only_the_card_next_link() -> None:
+    from guap_teacher_mcp.pages import parse_task_reports_page
+
+    last = parse_task_reports_page(TASK_SHOW_TABS_PAGE2_HTML)
+    assert [r["report_id"] for r in last["reports"]] == [5697050, 5668001]
+    assert last["next_url"] is None  # last page: no rel="next" link
+
+    first = parse_task_reports_page(TASK_SHOW_TABS_HTML)
+    assert [r["report_id"] for r in first["reports"]] == [5697050]
+    # the query string of the next link is kept
+    assert first["next_url"] == "/inside/professor/tasks/187689/show?page=2"
+
+    # a rel="next" link that does not point at a task card is not ours
+    foreign = TASK_SHOW_TABS_HTML.replace(
+        'rel="next"\n      href="/inside/professor/tasks/187689/show?page=2"',
+        'rel="next" href="/inside/subjects/new?page=2"',
+    )
+    assert parse_task_reports_page(foreign)["next_url"] is None
+
+    # an absolute portal link to the same card is accepted the same way
+    absolute = TASK_SHOW_TABS_HTML.replace(
+        'href="/inside/professor/tasks/187689/show?page=2" aria-label="Next"',
+        'href="https://pro.guap.ru/inside/professor/tasks/187689/show?page=2"'
+        ' aria-label="Next"',
+    )
+    assert parse_task_reports_page(absolute)["next_url"] == (
+        "/inside/professor/tasks/187689/show?page=2"
+    )
+
+    # everything that is not a link to a task card is ignored: another
+    # cabinet page, an action route, a foreign or look-alike host (the
+    # task id is the right one, so the refusal is about the shape)
+    bare = '<html><body><a rel="next" href="%s">&raquo;</a></body></html>'
+    card = "/inside/professor/tasks/187689/show?page=2"
+    for href in (
+        f"https://pro.guap.ru.evil.example{card}",
+        f"https://evil.example/?next=https://pro.guap.ru{card}",
+        f"//evil.example{card}",
+        "/inside/professor/tasks/187689/remove?page=2",
+        "/inside/subjects/new?page=2",
+    ):
+        assert parse_task_reports_page(bare % href)["next_url"] is None, href
+
+
+def test_parse_task_card_students_table_without_grade_column_is_a_warning() -> None:
+    from guap_teacher_mcp.pages import parse_task_card
+
+    # The «Оценка» cell is the second source of not_submitted: when the
+    # column is gone, the status is unknown and nobody from that table
+    # may be reported as "hasn't submitted".
+    drifted = TASK_SHOW_TABS_HTML.replace(
+        "<th>п.н.</th><th>ФИО</th><th>Оценка</th><th>Загрузить отчет</th></tr>\n"
+        "      <tr><td>1</td><td>Кузнецов К. К. (Зачислен)</td>",
+        "<th>п.н.</th><th>ФИО</th><th>Загрузить отчет</th></tr>\n"
+        "      <tr><td>1</td><td>Кузнецов К. К. (Зачислен)</td>",
+    )
+    assert drifted != TASK_SHOW_TABS_HTML
+    data = parse_task_card(drifted)
+    assert [s["student_id"] for s in data["students"]] == [900005, 900011]
+    assert "Оценка" in data["parse_warning"]
+    assert [s["student_id"] for s in data["not_submitted"]] == [900011]
+
+
+def test_task_not_submitted_needs_both_sources_silent() -> None:
+    from guap_teacher_mcp.pages import task_not_submitted
+
+    students = [
+        {"student": "Кузнецов К. К.", "student_id": 900003, "status": "Принят, 5 баллов"},
+        {"student": "Смирнов С. С.", "student_id": 900004, "status": None},
+        {"student": "Попов П. П.", "student_id": 900005, "status": None},
+    ]
+    reports = [{"student_id": 900005, "report_id": 5697050}]
+    # No report row AND an empty «Оценка» cell: only Смирнов.
+    assert [s["student_id"] for s in task_not_submitted(students, reports)] == [900004]
+    # Кузнецов's report row may sit on a page that was not fetched: even
+    # against an incomplete reports list his filled status cell keeps him
+    # out of not_submitted (no false «hasn't submitted»).
+    incomplete = task_not_submitted(students, [])
+    assert [s["student_id"] for s in incomplete] == [900004, 900005]
+    # A report row whose student id did not parse protects nobody by
+    # itself: Попов (empty status) is listed despite the row.
+    unparsed = [{"student_id": None, "report_id": 5697050}]
+    assert [s["student_id"] for s in task_not_submitted(students, unparsed)] == [
+        900004,
+        900005,
+    ]
+    assert task_not_submitted([], reports) == []
 
 
 GROUP_GRADES_HTML = """
@@ -816,8 +1127,9 @@ def test_parse_notice_card_fields_groups_manage() -> None:
     assert fields["Название дисциплины"] == [
         "Основы проектной деятельности в профессии (0004, 0008)"
     ]
-    # grid[] select is populated by JS and stays empty in the HTML
-    assert fields["Группы"] == []
+    # grid[] select is populated by JS and stays empty in the HTML: the
+    # groups are restored from the «Группа N» rows of the student table
+    assert fields["Группы"] == ["0008", "0004"]
     assert fields["Тип"] == "Важное"
     assert fields["Заголовок"] == "Мастер-класс по работе с ИИ-агентами"
     assert fields["Описание"] == (
@@ -848,6 +1160,24 @@ def test_parse_notice_card_fields_groups_manage() -> None:
     assert data["manage"]["remove_url"] == "/inside/professor/notice/50994/28/remove"
     # the card page carries no copy link (it exists only in the list)
     assert data["manage"]["copy_url"] is None
+
+
+def test_parse_notice_card_groups_come_from_options_when_present() -> None:
+    from guap_teacher_mcp.pages import parse_notice_card
+
+    # A card whose «Группы» select does carry its options keeps them: the
+    # student table is only the fallback for the script-filled select.
+    filled = NOTICE_CARD_HTML.replace(
+        '<select id="grid" name="grid[]" multiple="multiple" disabled="1"></select>',
+        '<select id="grid" name="grid[]" multiple="multiple" disabled="1">'
+        '<option value="8039" selected="selected">0008</option></select>',
+    )
+    assert filled != NOTICE_CARD_HTML
+    assert parse_notice_card(filled)["fields"]["Группы"] == ["0008"]
+    # no options and no student table: nothing to restore the groups from
+    without_table = NOTICE_CARD_HTML.split("<table", 1)[0] + "</body></html>"
+    assert parse_notice_card(without_table)["fields"]["Группы"] == []
+    assert parse_notice_card(without_table)["groups"] == []
 
 
 GROUP_INFO_HTML = """
@@ -977,10 +1307,33 @@ def test_parse_task_card_report_download_url() -> None:
     assert report["student_id"] == 900012
     assert report["report_id"] == 5717534
     assert report["download_url"] == "/inside/professor/reports/5717534/download"
-    # real 2026-11 status format: «принят (30 баллов)» — no "N из M",
-    # so mark/max_mark stay None while the status text is kept as-is
+    # real 2026-11 status format: «принят (30 баллов)» — no "N из M", so
+    # max_mark stays None; the mark is the number of points and the status
+    # text is kept as-is
     assert report["status"] == "принят (30 баллов)"
-    assert report["mark"] is None and report["max_mark"] is None
+    assert report["mark"] == 30 and report["max_mark"] is None
+
+
+def test_split_status_reads_the_points_mark() -> None:
+    from guap_teacher_mcp.pages import _split_status
+
+    # «принят (N балл/балла/баллов)» on task cards: the mark is the number
+    # of points, the status text is kept verbatim (unlike the bare «(N)»
+    # of a grade sheet, which is stripped).
+    for text, mark in (
+        ("принят (1 балл)", 1),
+        ("принят (3 балла)", 3),
+        ("принят (30 баллов)", 30),
+        ("не принят (0 баллов)", 0),
+        ("Принят (5 Баллов)", 5),
+    ):
+        assert _split_status(text) == (text, mark, None), text
+    # the two older shapes are unchanged
+    assert _split_status("принят 8 из 10") == ("принят 8 из 10", 8, 10)
+    assert _split_status("принят  (5)") == ("принят", 5, None)
+    # a shape with no parseable mark: the text as-is
+    assert _split_status("ожидает проверки") == ("ожидает проверки", None, None)
+    assert _split_status("принят (5 баллов из 10)") == ("принят (5 баллов из 10)", None, None)
 
 
 def test_parse_materials_extracts_material_id_and_edit_url() -> None:

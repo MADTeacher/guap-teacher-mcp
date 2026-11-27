@@ -17,12 +17,21 @@ Known page layouts (verified 2026-11):
 /inside/subjects/new          search form; results are /inside/subjects/{id}
                               links (a table is NOT used here); search only
                               fires when the `searchtext` param is present
-/inside/subjects/{id}         card: h5 "Key: value" fields, groups, teachers
+/inside/subjects/{id}         card: the name in h4.fw-semibold (no h3 on the
+                              page), h5 "Key: value" fields (the «Группы»
+                              line is empty — a script fills it), groups as
+                              /inside/groups/{gid}/info and grade-sheet links
 /inside/profile/{id}          student card: h3.text-center name + h5 fields,
                               contact email inside the page text
-/inside/professor/tasks/{id}/show  h5 card + two tables: course students
-                              (not-submitted rows carry .../reports/{task}/
-                              {student}/create links) and submitted reports
+/inside/professor/tasks/{id}/show  h5 card + course students + submitted
+                              reports. Students: one table per group, each
+                              in its own tab pane (.tab-pane#sel{gid});
+                              columns п.н./ФИО/Оценка/Загрузить отчет — the
+                              «Оценка» cell carries the ready report status
+                              (empty = nothing submitted), and every row
+                              carries a .../reports/{task}/{student}/create
+                              link. Reports: 50 rows per page, the next page
+                              is the rel="next" link (perPage is ignored)
 /inside/professor/tasks/{sem}/{id}/edit  multipart form; subjects[]/groups[]
                               selects are empty select2 widgets (absent from
                               the POST = unchanged on the server); carries
@@ -47,8 +56,10 @@ Known page layouts (verified 2026-11):
                               .../{sem}/edit|copy|remove
 /inside/professor/notice/{id}/{sem}    notice card: disabled form fields
                               (semester/subject/type/title/description/
-                              show dates) + one student table with h5
-                              "Группа N" separator rows (№/ФИО/Статус)
+                              show dates; the groups select is script-filled
+                              and empty in the HTML) + one student table
+                              with h5 "Группа N" separator rows (№/ФИО/
+                              Статус)
 /inside/groups/{gid}/info      group card: h3 label, h5 fields, students
                               table №/ФИО/Статус/Номер студенческого/
                               Средний балл
@@ -85,9 +96,18 @@ PROFILE_LINK_RE = re.compile(r"^/inside/profile/(\d+)$")
 NOTICE_VIEW_RE = re.compile(r"^/inside/professor/notice/(\d+)/(\d+)$")
 NOTICE_ACTION_RE = re.compile(r"^/inside/professor/notice/(\d+)/(\d+)/(edit|copy|remove)$")
 GROUP_INFO_RE = re.compile(r"^/inside/groups/(\d+)/info$")
+# Group tab of a task card: the pane id is sel{gid}
+TAB_PANE_ID_RE = re.compile(r"^sel[-_]?(\d+)$")
+# «Группа N» headings (a group card title, a notice card separator row)
+GROUP_LABEL_PREFIX_RE = re.compile(r"^Группа\b\s*:?\s*", re.IGNORECASE)
+# Portal origin of an absolute link: dropped, leaving a cabinet path
+PORTAL_ORIGIN_RE = re.compile(r"^https?://pro\.guap\.ru(?=/)", re.IGNORECASE)
 
 MARK_OF_RE = re.compile(r"(\d+)\s+из\s+(\d+)")
 MARK_IN_PARENS_RE = re.compile(r"\((\d+)\)")
+# «(30 баллов)» — the points form of a mark on task cards (1 балл /
+# 3 балла / 30 баллов)
+MARK_POINTS_RE = re.compile(r"\((\d+)\s+балл(?:а|ов)?\)", re.IGNORECASE)
 STATUS_PARENS_RE = re.compile(r"\s*\([^)]*\)\s*$")
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 
@@ -261,10 +281,12 @@ def _link_id(link, pattern: re.Pattern[str]) -> int | None:
 def _split_status(text: str) -> tuple[str, int | None, int | None]:
     """Split a status cell into (status, mark, max_mark).
 
-    The portal carries marks two ways: «принят 8 из 10» on task cards
-    (status text kept verbatim) and «принят (5)» on grade sheets (the
-    mark is stripped from the text). «принят (30 баллов)» has no
-    parseable mark, so the text is returned as-is with (None, None).
+    The portal carries marks three ways: «принят 8 из 10» on task cards
+    (status text kept verbatim), «принят (5)» on grade sheets (the mark
+    is stripped from the text) and «принят (30 баллов)» on task cards too
+    (the mark is the number of points; the text is kept verbatim and
+    there is no maximum, so max_mark is None). Anything else comes back
+    as-is with (None, None).
     """
     pair = MARK_OF_RE.search(text)
     if pair:
@@ -272,20 +294,37 @@ def _split_status(text: str) -> tuple[str, int | None, int | None]:
     single = MARK_IN_PARENS_RE.search(text)
     if single:
         return MARK_IN_PARENS_RE.sub("", text).strip(), int(single.group(1)), None
+    points = MARK_POINTS_RE.search(text)
+    if points:
+        return text, int(points.group(1)), None
     return text, None, None
 
 
+def _option_matches(option, needle: str) -> bool:
+    """True when `needle` (already lower-cased) occurs in the option's
+    label or value; an empty needle fits every option."""
+    if not needle:
+        return True
+    label = option.get_text(" ", strip=True).lower()
+    return needle in label or needle in option.get("value", "").lower()
+
+
 def parse_filter_options(
-    html: str, only: list[str] | None = None
+    html: str, only: list[str] | None = None, query: str | None = None
 ) -> dict[str, list[dict[str, str]]]:
     """Collect <select> filters as {name: [{value, label}]} (service selects skipped).
 
     `only` selects which filters to keep: None keeps everything (previous
     behaviour), an empty list drops all filter options (the schedule student
     filter alone is ~500 entries and can blow up the MCP response), and a
-    list of names keeps just those filters.
+    list of names keeps just those filters. `query` narrows the options of
+    the kept filters to those whose label or value contains it
+    (case-insensitive): the way to find one id among hundreds without the
+    full list. None, "" or blanks keep every option; a filter whose
+    options all fell away stays as an empty list.
     """
     skip = {"token", "switch", "perPage"}
+    needle = (query or "").strip().lower()
     options: dict[str, list[dict[str, str]]] = {}
     for select in _soup(html).select("select[name]"):
         name = select.get("name")
@@ -296,6 +335,7 @@ def parse_filter_options(
         options[name] = [
             {"value": opt.get("value", ""), "label": opt.get_text(" ", strip=True)}
             for opt in select.find_all("option")
+            if _option_matches(opt, needle)
         ]
     return options
 
@@ -316,13 +356,16 @@ def selected_value(html: str, name: str) -> str | None:
     return first.get("value") if first else None
 
 
-def parse_reports(html: str, filters: list[str] | None = None) -> dict:
+def parse_reports(
+    html: str, filters: list[str] | None = None, *, query: str | None = None
+) -> dict:
     """Parse /inside/professor/reports into rows + filter options.
 
     Cells are read by column header (REPORT_HEADERS), so an inserted
     portal column does not shift the fields. When the table is missing
     or an expected header has drifted, `reports` comes back empty and
     `parse_warning` names the problem — do not trust such a result.
+    `filters`/`query` shape filter_options (see parse_filter_options).
     """
     table, columns, warning = _table_layout(html, REPORT_HEADERS)
     rows: list[dict] = []
@@ -367,7 +410,7 @@ def parse_reports(html: str, filters: list[str] | None = None) -> dict:
         {
             "count": len(rows),
             "reports": rows,
-            "filter_options": parse_filter_options(html, filters),
+            "filter_options": parse_filter_options(html, filters, query=query),
         },
         warning,
     )
@@ -489,9 +532,18 @@ def parse_report_review_form(html: str, report_id: int | None = None) -> dict:
 
 
 def parse_h5_card(html: str) -> dict[str, str]:
-    """Parse a detail page (task/subject) built from h5 'Key: value' fields."""
+    """Parse a detail page (task/subject) built from h5 'Key: value' fields.
+
+    The title is h3.page__title, else the first h3, else — the subject
+    card has no h3 at all — the <h4 class="fw-semibold"> that carries the
+    discipline name (verified 2026-11-27).
+    """
     soup = _soup(html)
-    title_node = soup.select_one("h3.page__title") or soup.select_one("h3")
+    title_node = (
+        soup.select_one("h3.page__title")
+        or soup.select_one("h3")
+        or soup.select_one("h4.fw-semibold")
+    )
     fields: dict[str, str] = {}
     for h5 in soup.find_all("h5"):
         text = re.sub(r"\s+", " ", visible_text(h5)).strip()
@@ -504,13 +556,16 @@ def parse_h5_card(html: str) -> dict[str, str]:
     }
 
 
-def parse_tasks(html: str, filters: list[str] | None = None) -> dict:
+def parse_tasks(
+    html: str, filters: list[str] | None = None, *, query: str | None = None
+) -> dict:
     """Parse /inside/professor/tasks into rows + filter options.
 
     Cells are read by column header (TASK_HEADERS), so an inserted portal
     column does not shift the fields. When the table is missing or an
     expected header has drifted, `tasks` comes back empty and
     `parse_warning` names the problem — do not trust such a result.
+    `filters`/`query` shape filter_options (see parse_filter_options).
     """
     table, columns, warning = _table_layout(html, TASK_HEADERS)
     rows: list[dict] = []
@@ -550,13 +605,15 @@ def parse_tasks(html: str, filters: list[str] | None = None) -> dict:
         {
             "count": len(rows),
             "tasks": rows,
-            "filter_options": parse_filter_options(html, filters),
+            "filter_options": parse_filter_options(html, filters, query=query),
         },
         warning,
     )
 
 
-def parse_materials(html: str, filters: list[str] | None = None) -> dict:
+def parse_materials(
+    html: str, filters: list[str] | None = None, *, query: str | None = None
+) -> dict:
     """Parse /inside/professor/materials into rows + filter options.
 
     Row actions (edit/copy/transfer/remove) live in the first cell; the
@@ -565,6 +622,7 @@ def parse_materials(html: str, filters: list[str] | None = None) -> dict:
     (MATERIALS_HEADERS), so an inserted portal column does not shift the
     fields; when the table is missing or an expected header has drifted,
     `materials` comes back empty and `parse_warning` names the problem.
+    `filters`/`query` shape filter_options (see parse_filter_options).
     """
     table, columns, warning = _table_layout(html, MATERIALS_HEADERS)
     rows: list[dict] = []
@@ -602,13 +660,15 @@ def parse_materials(html: str, filters: list[str] | None = None) -> dict:
         {
             "count": len(rows),
             "materials": rows,
-            "filter_options": parse_filter_options(html, filters),
+            "filter_options": parse_filter_options(html, filters, query=query),
         },
         warning,
     )
 
 
-def parse_notices(html: str, filters: list[str] | None = None) -> dict:
+def parse_notices(
+    html: str, filters: list[str] | None = None, *, query: str | None = None
+) -> dict:
     """Parse /inside/professor/notice/new into rows + filter options.
 
     Table columns: №, Заголовок, Название дисциплины, Группа, Активность,
@@ -619,7 +679,8 @@ def parse_notices(html: str, filters: list[str] | None = None) -> dict:
     read by column header (NOTICE_HEADERS), so an inserted portal column
     does not shift the fields; when the table is missing or an expected
     header has drifted, `notices` comes back empty and `parse_warning`
-    names the problem.
+    names the problem. `filters`/`query` shape filter_options (see
+    parse_filter_options).
     """
     table, columns, warning = _table_layout(html, NOTICE_HEADERS)
     rows: list[dict] = []
@@ -692,7 +753,7 @@ def parse_notices(html: str, filters: list[str] | None = None) -> dict:
         {
             "count": len(rows),
             "notices": rows,
-            "filter_options": parse_filter_options(html, filters),
+            "filter_options": parse_filter_options(html, filters, query=query),
             "default_semester": selected_value(html, "semester"),
         },
         warning,
@@ -748,19 +809,22 @@ def parse_subjects(html: str) -> dict:
     }
 
 
-def parse_schedule(html: str, filters: list[str] | None = None) -> dict:
+def parse_schedule(
+    html: str, filters: list[str] | None = None, *, query: str | None = None
+) -> dict:
     """Parse day/week schedule tables into lessons + filter options.
 
     Day view: rows of (pair, time, discipline cell).
     Week view: rows of (pair, time, one cell per weekday).
     Discipline cells are returned as {text, links} because the portal puts
-    subject/room/teacher links inside.
+    subject/room/teacher links inside. `filters`/`query` shape
+    filter_options (see parse_filter_options).
     """
     table = _first_table(html)
     view: dict = {
         "headers": [],
         "rows": [],
-        "filter_options": parse_filter_options(html, filters),
+        "filter_options": parse_filter_options(html, filters, query=query),
     }
     if table is None:
         return view
@@ -823,14 +887,27 @@ def parse_task_assignment_file(html: str) -> str | None:
 def parse_task_card(html: str) -> dict:
     """Parse a task card (GET /inside/professor/tasks/{id}/show).
 
-    Combines the h5 "Key: value" card with the two tables below it:
-    the course-student table (every row carries a .../reports/{task}/
-    {student}/create link — it is just the "upload report" action, present
-    for submitted students too, so student ids are taken from it but the
-    links themselves never enter the result) and the submitted reports
-    table (student, status, dates, comments, report_id and the report
-    download_url from the actions cell). Students of the course minus the
-    reports table = not_submitted.
+    Combines the h5 "Key: value" card with the tables below it: the
+    course-student tables and the first page of the submitted reports.
+
+    Students: one table per group, each inside its own tab pane
+    (.tab-pane#sel{gid}), and every table contributes; a student carries
+    the gid as group_id and the ready status of their report from the
+    «Оценка» cell (None when the cell is empty). Every row carries a
+    .../reports/{task}/{student}/create link — it is just the "upload
+    report" action, present for submitted students too, so student ids
+    are taken from it but the links themselves never enter the result. A
+    students table without the «Оценка» column is skipped: the status of
+    its students is unknown, so they must not be reported as not
+    submitted; `parse_warning` names the problem.
+
+    Reports come from parse_task_reports_page: student, status, dates,
+    comments, report_id and the report download_url from the actions
+    cell. The table is paginated (50 rows per page), so `next_url` — the
+    rel="next" link to the next page of this card — is returned too.
+
+    not_submitted (task_not_submitted) = students with no report row on
+    this page AND an empty «Оценка» cell.
     """
     soup = _soup(html)
     card = parse_h5_card(html)
@@ -852,8 +929,75 @@ def parse_task_card(html: str) -> dict:
         if assignment_file_url is None and TASK_FILE_RE.match(href):
             assignment_file_url = href
 
-    reports: list[dict] = []
+    page = _task_reports_page(soup)
+    reports = page["reports"]
+
     students: list[dict] = []
+    warnings: list[str] = []
+    for table in soup.find_all("table"):
+        first_row = table.find("tr")
+        if first_row is None:
+            continue
+        headers = [_cell_text(c) for c in first_row.find_all(["th", "td"])]
+        if "ФИО" not in headers or not any("Загрузить отчет" in h for h in headers):
+            continue
+        if "Оценка" not in headers:
+            warnings.append("в таблице студентов нет колонки «Оценка»")
+            continue
+        students.extend(
+            _parse_task_students_table(table, headers, _tab_group_id(table))
+        )
+    return _with_warning(
+        {
+            "title": card["title"],
+            "fields": card["fields"],
+            "subject_id": subject_id,
+            "assignment_file_url": assignment_file_url,
+            "reports": reports,
+            "next_url": page["next_url"],
+            "students": students,
+            "not_submitted": task_not_submitted(students, reports),
+            "manage": manage,
+        },
+        "; ".join(warnings) or None,
+    )
+
+
+def task_not_submitted(students: list[dict], reports: list[dict]) -> list[dict]:
+    """Students of a task card who have not submitted a report (pure).
+
+    A student is listed only when both sources agree: no report row in
+    `reports` and an empty «Оценка» cell (`status` is None/empty). The
+    conditions cover each other's gaps, so an incomplete parse never
+    yields a false «hasn't submitted»: a reports list cut short (a page
+    that was not fetched) adds nobody, because a submitted student's
+    status cell is filled; a report row whose student_id did not parse
+    protects nobody by itself, but then the status cell does.
+    """
+    submitted_ids = {row["student_id"] for row in reports if row.get("student_id")}
+    return [
+        row
+        for row in students
+        if row.get("student_id") not in submitted_ids and not row.get("status")
+    ]
+
+
+def parse_task_reports_page(html: str) -> dict:
+    """Parse one page of a task card's reports table.
+
+    Returns {"reports": [...], "next_url"}: the rows of the submitted
+    reports table on this page (see _parse_task_reports_table) and the
+    rel="next" pagination link — the way to the next 50 rows, query
+    string kept and an absolute portal URL reduced to its cabinet path —
+    but only when it points at a task card (.../tasks/{id}/show). On the
+    last page, or when the link leads elsewhere, next_url is None.
+    """
+    return _task_reports_page(_soup(html))
+
+
+def _task_reports_page(soup: BeautifulSoup) -> dict:
+    """parse_task_reports_page on a parsed page (shared with parse_task_card)."""
+    reports: list[dict] = []
     for table in soup.find_all("table"):
         first_row = table.find("tr")
         if first_row is None:
@@ -861,23 +1005,16 @@ def parse_task_card(html: str) -> dict:
         headers = [_cell_text(c) for c in first_row.find_all(["th", "td"])]
         if "Студент" in headers and "Действия" in headers:
             reports = _parse_task_reports_table(table)
-        elif "ФИО" in headers and any("Загрузить отчет" in h for h in headers):
-            students = _parse_task_students_table(table)
-
-    submitted_ids = {row["student_id"] for row in reports if row["student_id"]}
-    not_submitted = [
-        row for row in students if row["student_id"] not in submitted_ids
-    ]
-    return {
-        "title": card["title"],
-        "fields": card["fields"],
-        "subject_id": subject_id,
-        "assignment_file_url": assignment_file_url,
-        "reports": reports,
-        "students": students,
-        "not_submitted": not_submitted,
-        "manage": manage,
-    }
+            break
+    next_url: str | None = None
+    for anchor in soup.select('a[rel~="next"]'):
+        href = anchor.get("href", "").strip()
+        # A portal-written absolute link becomes the same cabinet path.
+        href = PORTAL_ORIGIN_RE.sub("", href).partition("#")[0]
+        if TASK_ACTION_RE.match(_path_of(href)):
+            next_url = href
+            break
+    return {"reports": reports, "next_url": next_url}
 
 
 def _parse_task_reports_table(table) -> list[dict]:
@@ -887,7 +1024,8 @@ def _parse_task_reports_table(table) -> list[dict]:
         cells = tr.find_all("td")
         if len(cells) < 7:
             continue
-        student_link = cells[0].find("a", href=PROFILE_LINK_RE)
+        # The profile link may carry a query string: _link_id drops it.
+        student_link = cells[0].find("a", href=True)
         status, mark, max_mark = _split_status(_cell_text(cells[1]))
         report_id: int | None = None
         download_url: str | None = None
@@ -915,17 +1053,36 @@ def _parse_task_reports_table(table) -> list[dict]:
     return rows
 
 
-def _parse_task_students_table(table) -> list[dict]:
-    """Course students (the «п.н. / ФИО / Оценка / Загрузить отчет» table).
+def _tab_group_id(table) -> int | None:
+    """Group id of a students table: the digits of its tab pane id (sel{gid}).
 
-    The «Загрузить отчет» column carries a create link for EVERY student
-    (teacher-side action), so the link only serves as the student-id source;
-    it never enters the result (no report-on-behalf functionality).
+    None for a card without group tabs (the table sits loose on the page).
     """
+    pane = table.find_parent(class_="tab-pane")
+    if pane is None:
+        return None
+    match = TAB_PANE_ID_RE.match(pane.get("id", ""))
+    return int(match.group(1)) if match else None
+
+
+def _parse_task_students_table(
+    table, headers: list[str], group_id: int | None
+) -> list[dict]:
+    """Course students of one group tab (the «п.н. / ФИО / Оценка / Загрузить
+    отчет» table); cells are read by the column headers.
+
+    status is the ready status of the student's report from the «Оценка»
+    cell (None when the cell is empty). The «Загрузить отчет» column
+    carries a create link for EVERY student (teacher-side action), so the
+    link only serves as the student-id source; it never enters the result
+    (no report-on-behalf functionality).
+    """
+    name_index = headers.index("ФИО")
+    grade_index = headers.index("Оценка")
     rows: list[dict] = []
     for tr in table.find_all("tr")[1:]:
         cells = tr.find_all("td")
-        if len(cells) < 2:
+        if len(cells) <= max(name_index, grade_index):
             continue
         create_link = None
         for anchor in tr.find_all("a", href=True):
@@ -935,9 +1092,23 @@ def _parse_task_students_table(table) -> list[dict]:
                 break
         if create_link is None:
             continue
-        name = STATUS_PARENS_RE.sub("", _cell_text(cells[1])).strip()
-        rows.append({"student": name, "student_id": int(create_link.group(2))})
+        name = STATUS_PARENS_RE.sub("", _cell_text(cells[name_index])).strip()
+        rows.append(
+            {
+                "student": name,
+                "student_id": int(create_link.group(2)),
+                "group_id": group_id,
+                "status": _cell_text(cells[grade_index]) or None,
+            }
+        )
     return rows
+
+
+def _group_number(label: str | None) -> str | None:
+    """Group number behind a «Группа N» separator label (None without one)."""
+    if not label:
+        return None
+    return GROUP_LABEL_PREFIX_RE.sub("", label).strip() or None
 
 
 def _notice_form_fields(soup: BeautifulSoup) -> dict[str, object]:
@@ -1013,9 +1184,11 @@ def parse_notice_card(html: str, notice_id: int | None = None) -> dict:
     The page has no h5 "Key: value" card — its fields live in a disabled
     form — so `fields` maps the form labels to their values (Семестр,
     Название дисциплины, Группы, Тип, Заголовок, Описание, dates). The
-    "Список уведомляемых студентов" table is split into groups by its h5
-    "Группа N" separator rows. `notice_id`, when given, keeps only the
-    manage links of that notice.
+    «Группы» select is filled by a script and stays empty in the HTML, so
+    when it carries no options the groups are restored as the numbers of
+    the «Список уведомляемых студентов» table's h5 "Группа N" separator
+    rows; that table is also split into `groups` by the same rows.
+    `notice_id`, when given, keeps only the manage links of that notice.
     """
     soup = _soup(html)
     title_node = soup.select_one("h3.page__title") or soup.select_one("h3")
@@ -1031,10 +1204,20 @@ def parse_notice_card(html: str, notice_id: int | None = None) -> dict:
             notice_id is None or int(action_match.group(1)) == notice_id
         ):
             manage[f"{action_match.group(3)}_url"] = href
+    fields = _notice_form_fields(soup)
+    groups = _notice_student_groups(soup)
+    if not fields.get("Группы"):
+        numbers = [
+            number
+            for number in (_group_number(group["label"]) for group in groups)
+            if number
+        ]
+        if numbers:
+            fields["Группы"] = numbers
     return {
         "title": title_node.get_text(" ", strip=True) if title_node else None,
-        "fields": _notice_form_fields(soup),
-        "groups": _notice_student_groups(soup),
+        "fields": fields,
+        "groups": groups,
         "manage": manage,
     }
 
@@ -1104,9 +1287,9 @@ def parse_group_info(html: str) -> dict:
     title_node = soup.select_one("h3.page__title")
     group_label: str | None = None
     if title_node is not None:
-        group_label = re.sub(
-            r"^Группа\s+", "", _cell_text(title_node), flags=re.IGNORECASE
-        ).strip() or None
+        group_label = (
+            GROUP_LABEL_PREFIX_RE.sub("", _cell_text(title_node)).strip() or None
+        )
 
     students: list[dict] = []
     for table in soup.find_all("table"):

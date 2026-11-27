@@ -12,7 +12,9 @@ probes the safe ones (politely, with a delay) to build a route map:
     found_on ->  page where the link was first seen ("" for start pages)
 
 Action links (/remove, /copy, /create and the like) are listed with
-status=0 but never requested. Keep it read-only.
+status=0 but never requested — and so are file links (/file, /download:
+see is_crawl_skipped) and the sections this server does not serve. Keep it
+read-only.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import re
 import time
 from collections import deque
 from dataclasses import asdict, dataclass
+from urllib.parse import unquote
 
 import httpx
 from bs4 import BeautifulSoup
@@ -31,6 +34,14 @@ from .pages import visible_text
 NUMERIC_SEGMENT = re.compile(r"/\d+(?=[/?#]|$)")
 
 DEFAULT_START_PATH = "/inside/profile"
+
+# Links a crawl leaves alone although a GET on them changes nothing:
+# file answers — the bytes are of no use to a route map, and downloads
+# belong to download_report / download_url ...
+FILE_LINK_RE = re.compile(r"/(file|download)$")
+# ... and the unserved sections (AGENTS.md): OP summaries and mark
+# statistics are not automated.
+UNSERVED_SECTIONS = ("/inside/summary", "/inside/evaluation")
 
 
 @dataclass
@@ -115,6 +126,27 @@ def page_title(html: str) -> str | None:
     return text[:120] or None
 
 
+def is_crawl_skipped(path: str) -> bool:
+    """True for a cabinet link discover_routes lists but never requests.
+
+    File answers — paths ending in /file or /download — and the unserved
+    sections: OP summaries and mark statistics (/inside/summary/*,
+    /inside/evaluation/*). The path is percent-decoded first, like
+    is_state_changing does; a path the URL parser rejects counts as
+    skipped (fail closed).
+    """
+    try:
+        normalized = unquote(httpx.URL(path).path)
+    except (httpx.InvalidURL, UnicodeError):
+        return True
+    if FILE_LINK_RE.search(normalized):
+        return True
+    return any(
+        normalized == root or normalized.startswith(root + "/")
+        for root in UNSERVED_SECTIONS
+    )
+
+
 def _register_seen(routes: dict[str, RouteInfo], pattern: str, found_on: str) -> None:
     """Record a pattern discovered as a link on another page (not probed yet)."""
     if pattern not in routes:
@@ -133,9 +165,9 @@ def discover_routes(
     Always: fetch the start pages and list every /inside/* link found there
     with status=0 (seen, not requested). With crawl=True the found links are
     also fetched (breadth-first) and parsed for more links. Action links
-    (/remove, /copy, /create and the like — see client.is_state_changing)
-    are listed but never requested. Total GET requests are bounded by
-    max_requests.
+    (/remove, /copy, /create and the like — see client.is_state_changing),
+    file links and the unserved sections (see is_crawl_skipped) are listed
+    but never requested. Total GET requests are bounded by max_requests.
     """
     routes: dict[str, RouteInfo] = {}
     # (path, extract_links) pairs: only start pages are parsed for links
@@ -173,6 +205,7 @@ def discover_routes(
                             crawl
                             and link not in queued
                             and not is_state_changing(link)
+                            and not is_crawl_skipped(link)
                         ):
                             queued.add(link)
                             queue.append((link, crawl))
@@ -186,5 +219,7 @@ def discover_routes(
         "routes": [asdict(r) for r in ordered],
         "hint": "status=0 means the link was seen but not probed yet; "
         "raise max_requests or set crawl=True to probe everything; "
-        "action links such as /remove, /copy, /create are never requested",
+        "action links such as /remove, /copy, /create are never requested, "
+        "nor are file links (/file, /download) and the unserved sections "
+        "/inside/summary and /inside/evaluation",
     }
