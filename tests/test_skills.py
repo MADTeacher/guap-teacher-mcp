@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
+from guap_teacher_mcp import skills as skills_module
 from guap_teacher_mcp.skills import (
     canonical_skills_root,
     claude_skills_root,
@@ -77,6 +78,15 @@ def test_canonical_skills_root_works_from_repo_checkout():
     assert (root / "guap-review" / "SKILL.md").is_file()
 
 
+def test_canonical_skills_root_prefers_packaged_dir(tmp_path, monkeypatch):
+    # The packaged <package dir>/skills layout (wheel install) wins over
+    # the <repo>/skills fallback of a source checkout.
+    (tmp_path / "skills").mkdir()
+    monkeypatch.setattr(skills_module, "__file__", str(tmp_path / "skills.py"))
+
+    assert canonical_skills_root().resolve() == (tmp_path / "skills").resolve()
+
+
 def test_personal_skills_root_env_override(monkeypatch, tmp_path):
     monkeypatch.setenv("GUAP_SKILLS_DIR", str(tmp_path))
     assert personal_skills_root() == tmp_path
@@ -121,6 +131,24 @@ async def test_register_skill_resources_exposes_skill_uris(tmp_path):
 
     beta = await server.read_resource("skill://beta")
     assert "My Beta" in beta[0].content
+
+
+@pytest.mark.asyncio
+async def test_skill_index_lists_one_line_per_skill_in_sorted_order(tmp_path):
+    canon = tmp_path / "canon"
+    _make_skill(canon, "beta", "# Beta")
+    _make_skill(canon, "alpha", "# Alpha")
+    server = MCPServer("test-skills-index")
+
+    assert register_skill_resources(server, canon, tmp_path / "personal") == 2
+
+    resource = await server.read_resource("skill://index")
+    lines = resource[0].content.splitlines()
+    assert lines[0] == "# Навыки guap-teacher"
+    assert [line for line in lines if line.startswith("- skill://")] == [
+        "- skill://alpha — агентский навык «alpha»",
+        "- skill://beta — агентский навык «beta»",
+    ]
 
 
 @pytest.mark.asyncio

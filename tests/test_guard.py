@@ -182,6 +182,32 @@ def test_append_alerts_dedupes_by_key(tmp_path) -> None:
     assert stored[0]["key"] != stored[1]["key"]
 
 
+def test_append_alerts_tolerates_corrupt_journal_lines(tmp_path) -> None:
+    # A journal already holding corrupt lines (not JSON; JSON without the
+    # "key" field) must still accept new entries and still dedupe by key.
+    path = tmp_path / "security_log.jsonl"
+    first = _entry("list_reports", "grade_manipulation", "e1")
+    second = _entry("get_report:1", "override_instructions", "e2")
+    path.write_text(
+        "not json\n"
+        + json.dumps({"ts": "2026-11-26T10:00:00", "rule": "no-key-here"},
+                     ensure_ascii=False) + "\n"
+        + json.dumps(first, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    written = guard.append_alerts(path, [first, second])
+
+    # first's key lives in a valid line, so only second is appended.
+    assert written == [second]
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 4  # corrupt lines untouched, one new line at the end
+    assert json.loads(lines[-1])["key"] == second["key"]
+    # The appended entry is readable back (the non-JSON line is skipped
+    # on read; the key-less JSON line is data, not an alert).
+    assert guard.read_alerts(path)[-1] == second
+
+
 def test_append_alerts_creates_parent_dirs(tmp_path) -> None:
     path = tmp_path / "nested" / "dir" / "security_log.jsonl"
     guard.append_alerts(path, [_entry("get_task:9", "fake_system_block", "x")])

@@ -83,6 +83,21 @@ def test_extract_functions_skip_unparseable_links() -> None:
     assert [item["text"] for item in labeled] == ["Профиль"]
 
 
+def test_extract_functions_skip_blank_hrefs() -> None:
+    # href="" or spaces only: stripped to "" and dropped, never a path.
+    page = (
+        "<html><body>"
+        '<a href="/inside/profile">Профиль</a>'
+        '<a href="">пустая</a>'
+        '<a href="   ">пробелы</a>'
+        "</body></html>"
+    )
+    assert extract_inside_links(page) == {"/inside/profile"}
+    labeled = extract_inside_links_labeled(page)
+    assert [item["path"] for item in labeled] == ["/inside/profile"]
+    assert [item["text"] for item in labeled] == ["Профиль"]
+
+
 def test_extract_inside_links_filters_and_dedupes() -> None:
     links = extract_inside_links(PROFILE_HTML)
     assert links == {
@@ -105,6 +120,21 @@ def test_extract_inside_links_labeled_keeps_texts() -> None:
 def test_page_title_prefers_page_title_class() -> None:
     assert page_title(TITLE_HTML) == "Проверка отчётов"
     assert page_title(PROFILE_HTML) == "Личный кабинет"  # falls back to <title>
+
+
+def test_discover_routes_titles_expired_session_by_login_form(monkeypatch) -> None:
+    # A 200 answer whose body carries the SSO login form is an expired
+    # session, not a real page: the route gets the warning title.
+    monkeypatch.setattr("guap_teacher_mcp.discover.time.sleep", lambda _s: None)
+    login_page = '<html><body><form class="kc-form-login">login</form></body></html>'
+    client = FakeClient({"/inside/profile": httpx.Response(200, text=login_page)})
+
+    result = discover_routes(client, max_requests=1)
+
+    route = next(r for r in result["routes"] if r["pattern"] == "/inside/profile")
+    assert route["status"] == 200
+    assert route["title"] == "SSO login form (session expired?)"
+    assert result["requests_done"] == 1
 
 
 def test_discover_routes_never_queues_action_links(monkeypatch) -> None:
