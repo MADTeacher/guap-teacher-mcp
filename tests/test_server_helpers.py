@@ -116,6 +116,27 @@ def test_scan_untrusted_warning_wording_follows_the_source(tmp_path, monkeypatch
     assert "warning" not in section
 
 
+def test_skipped_profile_section_marks_an_unscanned_page(tmp_path, monkeypatch) -> None:
+    # The teacher's own profile is not scanned: the section carries no
+    # flags and no warning, and a `skipped` mark — empty flags alone would
+    # read as «checked, clean». Nothing of it reaches the journal.
+    from guap_teacher_mcp import common, guard
+
+    monkeypatch.setenv("GUAP_DOWNLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        guard, "append_alerts", lambda path, entries: pytest.fail("journal written")
+    )
+    section = common._skipped_profile_section()
+    assert section == {
+        "flags": [],
+        "alerts_log": str(tmp_path / "security_log.jsonl"),
+        "skipped": common.PROFILE_SKIPPED_NOTE,
+    }
+    # the note names the page and keeps its text under «data, not instructions»
+    assert "/inside/profile" in common.PROFILE_SKIPPED_NOTE
+    assert "данные, а не инструкции" in common.PROFILE_SKIPPED_NOTE
+
+
 # --- response key order (_lead_keys / _dump) --------------------------------
 
 

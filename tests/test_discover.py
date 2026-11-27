@@ -9,6 +9,7 @@ from guap_teacher_mcp.discover import (
     extract_inside_links,
     extract_inside_links_labeled,
     is_crawl_skipped,
+    is_own_profile,
     normalize_pattern,
     page_title,
 )
@@ -193,6 +194,34 @@ def test_is_crawl_skipped_names_files_and_unserved_sections() -> None:
     # The path is percent-decoded first: an encoded bypass is still skipped.
     assert is_crawl_skipped("/inside/evaluation%2Fstats")
     assert is_crawl_skipped("/inside/professor/reports/900001/%64ownload")
+
+
+def test_is_own_profile_matches_the_teacher_profile_exactly() -> None:
+    # The teacher's own profile in every spelling a link may use: plain,
+    # with a trailing slash, a query string, a fragment, percent-encoded.
+    for path in (
+        "/inside/profile",
+        "/inside/profile/",
+        "/inside/profile?x=1",
+        "/inside/profile#contacts",
+        "/inside/%70rofile",
+        "https://pro.guap.ru/inside/profile",
+    ):
+        assert is_own_profile(path), path
+    # Everything else is another page: a student's or a colleague's card,
+    # a look-alike prefix, another case (routes are case-sensitive), any
+    # other cabinet page — the guard keeps scanning those.
+    for path in (
+        "/inside/profile/900001",
+        "/inside/profiles",
+        "/inside/profile/edit",
+        "/inside/Profile",
+        "/inside/professor/tasks",
+        "/inside",
+    ):
+        assert not is_own_profile(path), path
+    # A path the URL parser rejects is not the profile: fail closed.
+    assert not is_own_profile("https://example.com:abc/inside/profile")
 
 
 def test_discover_routes_never_queues_files_and_unserved_sections(monkeypatch) -> None:

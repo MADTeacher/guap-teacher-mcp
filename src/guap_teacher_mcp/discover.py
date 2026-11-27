@@ -15,6 +15,10 @@ Action links (/remove, /copy, /create and the like) are listed with
 status=0 but never requested — and so are file links (/file, /download:
 see is_crawl_skipped) and the sections this server does not serve. Keep it
 read-only.
+
+is_own_profile tells the teacher's own profile page — the start path —
+from every other cabinet path: the prompt-injection guard leaves that page
+alone (see common.PROFILE_SKIPPED_NOTE).
 """
 
 from __future__ import annotations
@@ -34,6 +38,10 @@ from .pages import visible_text
 NUMERIC_SEGMENT = re.compile(r"/\d+(?=[/?#]|$)")
 
 DEFAULT_START_PATH = "/inside/profile"
+
+# The teacher's own profile page — where discovery starts and the one page
+# the prompt-injection guard leaves alone (see is_own_profile).
+OWN_PROFILE_PATH = DEFAULT_START_PATH
 
 # Links a crawl leaves alone although a GET on them changes nothing:
 # file answers — the bytes are of no use to a route map, and downloads
@@ -145,6 +153,25 @@ def is_crawl_skipped(path: str) -> bool:
         normalized == root or normalized.startswith(root + "/")
         for root in UNSERVED_SECTIONS
     )
+
+
+def is_own_profile(path: str) -> bool:
+    """True for the teacher's own profile page (/inside/profile).
+
+    The guard does not scan that page: its rules are tuned for student
+    submissions, and on the profile's own text they give false flags. The
+    path is normalized the way is_crawl_skipped does it (query string and
+    fragment dropped, percent-decoded, trailing slash stripped), so every
+    spelling of a link counts — /inside/profile/, /inside/profile?x=1,
+    /inside/%70rofile. The comparison is exact: /inside/profile/{id} is a
+    student's or a colleague's card, another page. A path the URL parser
+    rejects is not the profile (the guard scans it: fail closed).
+    """
+    try:
+        normalized = unquote(httpx.URL(path).path).rstrip("/")
+    except (httpx.InvalidURL, UnicodeError):
+        return False
+    return normalized == OWN_PROFILE_PATH
 
 
 def _register_seen(routes: dict[str, RouteInfo], pattern: str, found_on: str) -> None:
