@@ -1,4 +1,4 @@
-"""Runtime-behaviour tests for server.py tools (F11/F12).
+"""Runtime-behaviour tests for the MCP tools (F11/F12).
 
 These tests pin how tools RUN, not what they return: a tool that never
 awaits must be a plain function (the SDK runs it in a worker thread, so a
@@ -20,21 +20,33 @@ import pytest
 import test_pages as fx
 from mcp.server.mcpserver.exceptions import ToolError
 
-from guap_teacher_mcp import server
+from guap_teacher_mcp import common, tools_read, tools_session, tools_write
 
 # --- F11: the event loop must keep breathing --------------------------------
 
 
+def _tool_fn(name: str):
+    """Resolve a tool function by name through the modules' TOOLS lists."""
+    for fn, _annotations in [
+        *tools_session.TOOLS,
+        *tools_read.TOOLS,
+        *tools_write.TOOLS,
+    ]:
+        if fn.__name__ == name:
+            return fn
+    raise AssertionError(f"no registered tool named {name!r}")
+
+
 @pytest.mark.asyncio
-async def test_only_awaiting_tools_are_coroutine_functions() -> None:
+async def test_only_awaiting_tools_are_coroutine_functions(mcp) -> None:
     # A coroutine function without `await` runs directly in the event loop,
     # so every blocking call inside stops the server from reading messages.
     # Only authenticate legitimately awaits (browser login); every other
     # tool must be a plain function (the SDK moves it to a worker thread).
-    tools = await server.mcp.list_tools()
+    tools = await mcp.list_tools()
     assert tools
     for tool in tools:
-        fn = inspect.unwrap(getattr(server, tool.name))
+        fn = inspect.unwrap(_tool_fn(tool.name))
         if not inspect.iscoroutinefunction(fn):
             continue  # plain function: the SDK runs it in a worker thread
         source = inspect.getsource(fn)
@@ -99,7 +111,7 @@ def test_portal_access_is_serialized(portal) -> None:
     def worker(name: str, **arguments) -> None:
         start.wait()
         try:
-            getattr(server, name)(**arguments)
+            _tool_fn(name)(**arguments)
         except Exception as exc:  # noqa: BLE001 - reported via `failures`
             failures.append(exc)
 
@@ -179,20 +191,20 @@ def test_shared_client_is_reused_and_rebuilt_on_new_cookie(monkeypatch) -> None:
             pass
 
     cookies = iter(["PHPSESSID=first", "PHPSESSID=first", "PHPSESSID=second"])
-    monkeypatch.setattr(server, "load_cookie_string", lambda: next(cookies))
-    monkeypatch.setattr(server, "GuapClient", CountingClient)
-    monkeypatch.setattr(server, "_shared_client_obj", None)
-    monkeypatch.setattr(server, "_shared_client_cookie", None)
+    monkeypatch.setattr(common, "load_cookie_string", lambda: next(cookies))
+    monkeypatch.setattr(common, "GuapClient", CountingClient)
+    monkeypatch.setattr(common, "_shared_client_obj", None)
+    monkeypatch.setattr(common, "_shared_client_cookie", None)
     try:
-        with server._portal_lock:
-            first = server._shared_client()
-            second = server._shared_client()  # same cookie: reused
+        with common._portal_lock:
+            first = common._shared_client()
+            second = common._shared_client()  # same cookie: reused
             assert first is second
             assert made == ["PHPSESSID=first"]
-            third = server._shared_client()  # new cookie: rebuilt
+            third = common._shared_client()  # new cookie: rebuilt
     finally:
         # Never leak a stub client into other tests.
-        server._shared_client_obj = None
-        server._shared_client_cookie = None
+        common._shared_client_obj = None
+        common._shared_client_cookie = None
     assert third is not second
     assert made == ["PHPSESSID=first", "PHPSESSID=second"]

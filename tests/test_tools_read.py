@@ -1,6 +1,6 @@
-"""Offline tests for the read tools of server.py through the MCP dispatch.
+"""Offline tests for the read tools through the MCP dispatch.
 
-Every test drives a tool via the `call` fixture (server.mcp.call_tool), so
+Every test drives a tool via the `call` fixture (mcp.call_tool), so
 tool registration and argument schemas are exercised together with the
 tool body. The portal is a FakeClient (tests/fake_portal.py) wired in by
 the `portal` fixture; page fixtures are reused from test_pages (imported,
@@ -21,7 +21,7 @@ import pytest
 
 import test_pages as fx
 from fake_portal import FakeClient
-from guap_teacher_mcp import guard, pages, server
+from guap_teacher_mcp import common, guard, pages, tools_read
 from mcp.server.mcpserver.exceptions import ToolError
 
 # Synthetic cabinet profile page (placeholder name; the labeled links feed
@@ -140,7 +140,7 @@ async def test_authenticate_success_adds_note(call, monkeypatch, tmp_path) -> No
             "save_path": str(tmp_path / "session.json"),
         }
 
-    monkeypatch.setattr(server, "authenticate_with_browser", fake_auth)
+    monkeypatch.setattr(common, "authenticate_with_browser", fake_auth)
     result = await call("authenticate", timeout_s=7, headless=True)
     assert result["success"] is True
     assert result["note"]  # hint to run check_auth_status next
@@ -152,7 +152,7 @@ async def test_authenticate_failure_keeps_error_only(call, monkeypatch) -> None:
     async def fake_auth(*, timeout_s: int, headless: bool) -> dict:
         return {"success": False, "error": "Login did not complete: timeout"}
 
-    monkeypatch.setattr(server, "authenticate_with_browser", fake_auth)
+    monkeypatch.setattr(common, "authenticate_with_browser", fake_auth)
     result = await call("authenticate")
     assert result["success"] is False
     assert "error" in result
@@ -186,9 +186,9 @@ async def test_check_auth_status_valid_session(call, monkeypatch, tmp_path) -> N
             self.close()
 
     session_file = tmp_path / "session.json"
-    monkeypatch.setattr(server, "session_path", lambda: session_file)
-    monkeypatch.setattr(server, "load_cookie_string", lambda: "PHPSESSID=abc")
-    monkeypatch.setattr(server, "GuapClient", FakeSessionClient)
+    monkeypatch.setattr(common, "session_path", lambda: session_file)
+    monkeypatch.setattr(common, "load_cookie_string", lambda: "PHPSESSID=abc")
+    monkeypatch.setattr(common, "GuapClient", FakeSessionClient)
     result = await call("check_auth_status")
     assert result["authenticated"] is True
     assert result["status"] == "session is valid"
@@ -200,8 +200,8 @@ async def test_check_auth_status_valid_session(call, monkeypatch, tmp_path) -> N
 async def test_check_auth_status_without_session_file(
     call, monkeypatch, tmp_path
 ) -> None:
-    monkeypatch.setattr(server, "session_path", lambda: tmp_path / "absent.json")
-    monkeypatch.setattr(server, "load_cookie_string", lambda: None)
+    monkeypatch.setattr(common, "session_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(common, "load_cookie_string", lambda: None)
     result = await call("check_auth_status")
     assert result["authenticated"] is False
     assert "не найден" in result["reason"]
@@ -610,7 +610,7 @@ async def test_list_subjects_all_pages_walks_pagination(
     portal.routes["/inside/subjects/new"] = subjects_router
     result = await call("list_subjects", semester="28", all_pages=True)
     assert [c["params"].get("page") for c in portal.calls] == [None, 2]
-    assert pauses == [server._SUBJECTS_PAGE_PAUSE_S]  # pause faked, not slept
+    assert pauses == [tools_read._SUBJECTS_PAGE_PAUSE_S]  # pause faked, not slept
     assert result["count"] == len(result["subjects"]) == 2
     ids = [s["subject_id"] for s in result["subjects"]]
     assert ids == [900001, 900002]  # pages merged in order, no duplicates
@@ -875,7 +875,7 @@ async def test_expired_session_message_reaches_the_model(call, monkeypatch) -> N
     # A missing session must reach the model as ToolError with the
     # actionable hint, not as the SDK's generic "Error executing tool
     # <name>" that keeps the text server-side (F10).
-    monkeypatch.setattr(server, "load_cookie_string", lambda: None)
+    monkeypatch.setattr(common, "load_cookie_string", lambda: None)
     with pytest.raises(ToolError, match="Сначала вызовите authenticate"):
         await call("list_reports")
 

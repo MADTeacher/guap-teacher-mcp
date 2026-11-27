@@ -1,8 +1,9 @@
 """Shared fixtures for the offline tool-layer tests.
 
-`portal` swaps the client factories of server.py for a FakeClient so tools
+`portal` swaps the client factories of common.py for a FakeClient so tools
 run against canned responses (no network); `call` drives tools through
-server.mcp.call_tool, exercising tool registration and argument schemas.
+mcp.call_tool on the session-scoped server (create_server()), exercising
+tool registration and argument schemas.
 
 `offline_only` (autouse) makes the "tests are offline only" rule mechanical
 for every test: name resolution and connects are refused for anything but
@@ -21,7 +22,7 @@ from typing import Any
 import pytest
 from fake_portal import FakeClient
 
-from guap_teacher_mcp import server
+from guap_teacher_mcp import common, server
 
 # Message carried by every refusal of the offline guard; the meta-tests
 # in tests/test_offline_guard.py assert on it.
@@ -131,9 +132,20 @@ def offline_only(monkeypatch, tmp_path):
     monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
 
 
+@pytest.fixture(scope="session")
+def mcp():
+    """The MCP server under test, built once per session by the factory.
+
+    create_server() (not a module-level instance) is the only way a
+    server exists since F20; the tools it registers are plain functions
+    from the tools_* modules, so one instance serves the whole session.
+    """
+    return server.create_server()
+
+
 @pytest.fixture
 def portal(tmp_path, monkeypatch) -> FakeClient:
-    """A FakeClient wired into server.py in place of the real GuapClient.
+    """A FakeClient wired into common.py in place of the real GuapClient.
 
     The real _authed_client stays in place — its _portal_lock and the
     shared-client logic (F11/F12) cover every tool call the same way they
@@ -146,29 +158,29 @@ def portal(tmp_path, monkeypatch) -> FakeClient:
     lands in the workspace during tests.
     """
     fake = FakeClient()
-    monkeypatch.setattr(server, "load_cookie_string", lambda: "PHPSESSID=offline-test")
-    monkeypatch.setattr(server, "GuapClient", lambda cookie: fake)
-    monkeypatch.setattr(server, "_get_client", lambda: fake)
+    monkeypatch.setattr(common, "load_cookie_string", lambda: "PHPSESSID=offline-test")
+    monkeypatch.setattr(common, "GuapClient", lambda cookie: fake)
+    monkeypatch.setattr(common, "_get_client", lambda: fake)
     monkeypatch.setenv("GUAP_DOWNLOAD_DIR", str(tmp_path / "downloads"))
-    server._shared_client_obj = None
-    server._shared_client_cookie = None
+    common._shared_client_obj = None
+    common._shared_client_cookie = None
     yield fake
-    server._shared_client_obj = None
-    server._shared_client_cookie = None
+    common._shared_client_obj = None
+    common._shared_client_cookie = None
     fake.close()
 
 
 @pytest.fixture
-def call():
+def call(mcp):
     """Sync handle on the async MCP dispatch: await call(name, **arguments).
 
     Returns the parsed JSON payload of the tool (content[0].text); SDK
     errors (unknown tool, bad arguments) and tool crashes propagate as
-    exceptions from server.mcp.call_tool.
+    exceptions from mcp.call_tool.
     """
 
     async def _call(name: str, /, **arguments: Any) -> object:
-        result = await server.mcp.call_tool(name, arguments)
+        result = await mcp.call_tool(name, arguments)
         return json.loads(result.content[0].text)
 
     return _call

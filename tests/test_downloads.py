@@ -2,7 +2,7 @@
 provides — from Content-Disposition or from the URL — must never move the
 saved file outside the target directory.
 
-Pure helper tests go through server._safe_target; the tool-level tests
+Pure helper tests go through common._safe_target; the tool-level tests
 drive download_report/download_url via the `call` fixture with a FakeClient
 (no network). The foreign hosts below are attack examples that must be
 refused or stripped, never contacted.
@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from guap_teacher_mcp import server
+from guap_teacher_mcp import common
 
 # The reserved Windows device names must be neutralized as plain files.
 BIDI_CONTROLS = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
@@ -50,7 +50,7 @@ BIDI_CONTROLS = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
 )
 def test_safe_target(tmp_path, raw_name: str) -> None:
     out_dir = tmp_path / "out"
-    target = server._safe_target(out_dir, raw_name)
+    target = common._safe_target(out_dir, raw_name)
     assert target.is_relative_to(out_dir.resolve())  # stays inside out_dir
     assert target.parent == out_dir.resolve()  # a plain file name, no path
     assert target.name  # never empty
