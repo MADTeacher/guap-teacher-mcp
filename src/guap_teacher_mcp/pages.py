@@ -62,7 +62,6 @@ Known page layouts (verified 2026-11):
 from __future__ import annotations
 
 import re
-from typing import Optional
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 from bs4.element import Comment, Declaration, Doctype, ProcessingInstruction
@@ -192,7 +191,7 @@ def _visible_text(node, separator: str = " ") -> str:
     return separator.join(parts)
 
 
-def _first_table(html: str) -> Optional[BeautifulSoup]:
+def _first_table(html: str) -> BeautifulSoup | None:
     return _soup(html).find("table")
 
 
@@ -213,7 +212,7 @@ def _columns(
 
 def _table_layout(
     html: str, expected: tuple[str, ...]
-) -> tuple[Optional[BeautifulSoup], Optional[dict[str, int]], Optional[str]]:
+) -> tuple[BeautifulSoup | None, dict[str, int] | None, str | None]:
     """First table, its {header: index} map and a layout-drift warning.
 
     The warning is None when the table is present and carries every
@@ -229,7 +228,7 @@ def _table_layout(
     return table, columns, None
 
 
-def _with_warning(result: dict, warning: Optional[str]) -> dict:
+def _with_warning(result: dict, warning: str | None) -> dict:
     """Attach `parse_warning` to a parser result when the layout drifted."""
     if warning is not None:
         result["parse_warning"] = warning
@@ -241,7 +240,7 @@ def _path_of(href: str) -> str:
     return href.split("?", 1)[0]
 
 
-def _link_id(link, pattern: re.Pattern[str]) -> Optional[int]:
+def _link_id(link, pattern: re.Pattern[str]) -> int | None:
     """Int id `pattern` extracts from the anchor's href (query dropped), or None."""
     if link is None:
         return None
@@ -249,7 +248,7 @@ def _link_id(link, pattern: re.Pattern[str]) -> Optional[int]:
     return int(match.group(1)) if match else None
 
 
-def _split_status(text: str) -> tuple[str, Optional[int], Optional[int]]:
+def _split_status(text: str) -> tuple[str, int | None, int | None]:
     """Split a status cell into (status, mark, max_mark).
 
     The portal carries marks two ways: «принят 8 из 10» on task cards
@@ -267,7 +266,7 @@ def _split_status(text: str) -> tuple[str, Optional[int], Optional[int]]:
 
 
 def parse_filter_options(
-    html: str, only: Optional[list[str]] = None
+    html: str, only: list[str] | None = None
 ) -> dict[str, list[dict[str, str]]]:
     """Collect <select> filters as {name: [{value, label}]} (service selects skipped).
 
@@ -291,7 +290,7 @@ def parse_filter_options(
     return options
 
 
-def selected_value(html: str, name: str) -> Optional[str]:
+def selected_value(html: str, name: str) -> str | None:
     """Value of the selected option of the first select[name=name].
 
     Falls back to the first option's value (browser behaviour for selects
@@ -307,7 +306,7 @@ def selected_value(html: str, name: str) -> Optional[str]:
     return first.get("value") if first else None
 
 
-def parse_reports(html: str, filters: Optional[list[str]] = None) -> dict:
+def parse_reports(html: str, filters: list[str] | None = None) -> dict:
     """Parse /inside/professor/reports into rows + filter options.
 
     Cells are read by column header (REPORT_HEADERS), so an inserted
@@ -323,8 +322,8 @@ def parse_reports(html: str, filters: Optional[list[str]] = None) -> dict:
             cells = tr.find_all("td")
             if len(cells) < needed:
                 continue
-            report_id: Optional[int] = None
-            download_url: Optional[str] = None
+            report_id: int | None = None
+            download_url: str | None = None
             for a in cells[0].find_all("a", href=True):
                 match = REPORT_ACTION_RE.match(a["href"])
                 if match:
@@ -378,9 +377,9 @@ KNOWN_REPORT_STATUSES: list[dict[str, str]] = [
 
 def _resolve_option(
     value: str,
-    options: Optional[list[dict[str, str]]],
+    options: list[dict[str, str]] | None,
     known: list[dict[str, str]],
-) -> Optional[dict[str, str]]:
+) -> dict[str, str] | None:
     """First option matching `value` as its value or label (case-insensitive)."""
     for option in options if options else known:
         if value == option["value"] or value.lower() == option["label"].lower():
@@ -389,8 +388,8 @@ def _resolve_option(
 
 
 def resolve_report_status(
-    status: str, options: Optional[list[dict[str, str]]] = None
-) -> Optional[dict[str, str]]:
+    status: str, options: list[dict[str, str]] | None = None
+) -> dict[str, str] | None:
     """Resolve a status given as a value or a label to {value, label}.
 
     `options` defaults to KNOWN_REPORT_STATUSES; pass the parsed form's
@@ -400,8 +399,8 @@ def resolve_report_status(
 
 
 def resolve_report_mark(
-    mark: Optional[int], current_mark: Optional[str]
-) -> tuple[Optional[str], bool]:
+    mark: int | None, current_mark: str | None
+) -> tuple[str | None, bool]:
     """Resolve the markPoint value to submit with a report review form.
 
     mark=None means "keep the current mark": the parsed form's markPoint
@@ -428,8 +427,8 @@ KNOWN_NOTICE_TYPES: list[dict[str, str]] = [
 
 
 def resolve_notice_type(
-    notice_type: str, options: Optional[list[dict[str, str]]] = None
-) -> Optional[dict[str, str]]:
+    notice_type: str, options: list[dict[str, str]] | None = None
+) -> dict[str, str] | None:
     """Resolve a notice type given as a value or a label to {value, label}.
 
     `options` defaults to KNOWN_NOTICE_TYPES; pass the parsed form's
@@ -438,7 +437,7 @@ def resolve_notice_type(
     return _resolve_option(notice_type, options, KNOWN_NOTICE_TYPES)
 
 
-def parse_report_review_form(html: str, report_id: Optional[int] = None) -> dict:
+def parse_report_review_form(html: str, report_id: int | None = None) -> dict:
     """Parse the report review form (GET /inside/professor/reports/{id}/edit).
 
     Returns {"fields": {name: current value}, "status_options": [...]},
@@ -495,7 +494,7 @@ def parse_h5_card(html: str) -> dict[str, str]:
     }
 
 
-def parse_tasks(html: str, filters: Optional[list[str]] = None) -> dict:
+def parse_tasks(html: str, filters: list[str] | None = None) -> dict:
     """Parse /inside/professor/tasks into rows + filter options.
 
     Cells are read by column header (TASK_HEADERS), so an inserted portal
@@ -511,7 +510,7 @@ def parse_tasks(html: str, filters: Optional[list[str]] = None) -> dict:
             cells = tr.find_all("td")
             if len(cells) < needed:
                 continue
-            task_id: Optional[int] = None
+            task_id: int | None = None
             for a in cells[columns["Действия"]].find_all("a", href=True):
                 match = TASK_ACTION_RE.match(a["href"])
                 if match:
@@ -547,7 +546,7 @@ def parse_tasks(html: str, filters: Optional[list[str]] = None) -> dict:
     )
 
 
-def parse_materials(html: str, filters: Optional[list[str]] = None) -> dict:
+def parse_materials(html: str, filters: list[str] | None = None) -> dict:
     """Parse /inside/professor/materials into rows + filter options.
 
     Row actions (edit/copy/transfer/remove) live in the first cell; the
@@ -565,8 +564,8 @@ def parse_materials(html: str, filters: Optional[list[str]] = None) -> dict:
             cells = tr.find_all("td")
             if len(cells) < needed:
                 continue
-            material_id: Optional[int] = None
-            edit_url: Optional[str] = None
+            material_id: int | None = None
+            edit_url: str | None = None
             for a in cells[columns["Действия"]].find_all("a", href=True):
                 edit_match = MATERIAL_EDIT_RE.match(_path_of(a["href"]))
                 if edit_match:
@@ -599,7 +598,7 @@ def parse_materials(html: str, filters: Optional[list[str]] = None) -> dict:
     )
 
 
-def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
+def parse_notices(html: str, filters: list[str] | None = None) -> dict:
     """Parse /inside/professor/notice/new into rows + filter options.
 
     Table columns: №, Заголовок, Название дисциплины, Группа, Активность,
@@ -620,8 +619,8 @@ def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
             cells = tr.find_all("td")
             if len(cells) < needed:
                 continue
-            notice_id: Optional[int] = None
-            actions: dict[str, Optional[str]] = {
+            notice_id: int | None = None
+            actions: dict[str, str | None] = {
                 "view": None,
                 "edit": None,
                 "copy": None,
@@ -739,7 +738,7 @@ def parse_subjects(html: str) -> dict:
     }
 
 
-def parse_schedule(html: str, filters: Optional[list[str]] = None) -> dict:
+def parse_schedule(html: str, filters: list[str] | None = None) -> dict:
     """Parse day/week schedule tables into lessons + filter options.
 
     Day view: rows of (pair, time, discipline cell).
@@ -794,7 +793,7 @@ def parse_student_profile(html: str) -> dict:
     }
 
 
-def parse_task_assignment_file(html: str) -> Optional[str]:
+def parse_task_assignment_file(html: str) -> str | None:
     """Extract the assignment-file link .../tasks/{hash}/download from HTML.
 
     A task's assignment PDF (conditions + variant table) downloads via
@@ -825,9 +824,9 @@ def parse_task_card(html: str) -> dict:
     """
     soup = _soup(html)
     card = parse_h5_card(html)
-    subject_id: Optional[int] = None
-    assignment_file_url: Optional[str] = None
-    manage: dict[str, Optional[str]] = {"edit_url": None, "remove_url": None}
+    subject_id: int | None = None
+    assignment_file_url: str | None = None
+    manage: dict[str, str | None] = {"edit_url": None, "remove_url": None}
 
     for anchor in soup.find_all("a", href=True):
         href = _path_of(anchor["href"])
@@ -880,8 +879,8 @@ def _parse_task_reports_table(table) -> list[dict]:
             continue
         student_link = cells[0].find("a", href=PROFILE_LINK_RE)
         status, mark, max_mark = _split_status(_cell_text(cells[1]))
-        report_id: Optional[int] = None
-        download_url: Optional[str] = None
+        report_id: int | None = None
+        download_url: str | None = None
         for anchor in cells[6].find_all("a", href=True):
             action_match = REPORT_ACTION_RE.match(_path_of(anchor["href"]))
             if action_match:
@@ -979,7 +978,7 @@ def _notice_student_groups(soup: BeautifulSoup) -> list[dict]:
         headers = [_cell_text(c) for c in first_row.find_all(["th", "td"])]
         if "ФИО" not in headers or "Статус" not in headers:
             continue
-        current: Optional[dict] = None
+        current: dict | None = None
         for tr in table.find_all("tr")[1:]:
             header = tr.find("h5")
             if header is not None:
@@ -998,7 +997,7 @@ def _notice_student_groups(soup: BeautifulSoup) -> list[dict]:
     return groups
 
 
-def parse_notice_card(html: str, notice_id: Optional[int] = None) -> dict:
+def parse_notice_card(html: str, notice_id: int | None = None) -> dict:
     """Parse a notice card (GET /inside/professor/notice/{id}/{sem}).
 
     The page has no h5 "Key: value" card — its fields live in a disabled
@@ -1010,7 +1009,7 @@ def parse_notice_card(html: str, notice_id: Optional[int] = None) -> dict:
     """
     soup = _soup(html)
     title_node = soup.select_one("h3.page__title") or soup.select_one("h3")
-    manage: dict[str, Optional[str]] = {
+    manage: dict[str, str | None] = {
         "edit_url": None,
         "copy_url": None,
         "remove_url": None,
@@ -1093,7 +1092,7 @@ def parse_group_info(html: str) -> dict:
     """
     soup = _soup(html)
     title_node = soup.select_one("h3.page__title")
-    group_label: Optional[str] = None
+    group_label: str | None = None
     if title_node is not None:
         group_label = re.sub(
             r"^Группа\s+", "", _cell_text(title_node), flags=re.IGNORECASE
@@ -1150,7 +1149,7 @@ def parse_subject_groups(html: str, subject_id: int) -> list[dict]:
     groups: list[dict] = []
     seen: set[int] = set()
 
-    def _append(group_id: int, grade_sheet_url: Optional[str]) -> None:
+    def _append(group_id: int, grade_sheet_url: str | None) -> None:
         if group_id in seen:
             return
         seen.add(group_id)
@@ -1255,8 +1254,8 @@ def parse_form_fields(html: str, action_re: re.Pattern[str]) -> dict:
 
 
 def validate_task_update(
-    name: Optional[str] = None, max_ball: Optional[int] = None
-) -> Optional[str]:
+    name: str | None = None, max_ball: int | None = None
+) -> str | None:
     """Validate edit_task parameters before touching the task edit form.
 
     Both parameters are optional overlays (None = leave unchanged):

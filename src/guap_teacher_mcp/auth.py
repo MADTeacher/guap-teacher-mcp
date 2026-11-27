@@ -13,9 +13,9 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 GUAP_URL = "https://pro.guap.ru"
 # Any /inside/* page redirects to the SSO login when not authenticated,
@@ -36,7 +36,7 @@ def session_path() -> Path:
     return Path(env) if env else DEFAULT_SESSION_DIR / "session.json"
 
 
-def load_cookie_string(path: Optional[Path] = None) -> Optional[str]:
+def load_cookie_string(path: Path | None = None) -> str | None:
     """Return stored cookies as a 'name=value; ...' header, or None."""
     path = path or session_path()
     if not path.exists():
@@ -70,7 +70,7 @@ def save_session_cookies(save_path: Path, cookies: list[dict]) -> int:
         return 0
     save_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = {
-        "saved_at": datetime.now(timezone.utc).isoformat(),
+        "saved_at": datetime.now(UTC).isoformat(),
         "cookies": kept,
     }
     fd = os.open(save_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -90,7 +90,7 @@ def _probe_chromium_sync() -> bool:
     try:
         asyncio.run(_try_launch(async_playwright))
         return True
-    except Exception:
+    except Exception:  # noqa: BLE001 - best-effort probe: any launch failure means "unavailable"
         return False
 
 
@@ -102,7 +102,7 @@ def _ensure_playwright_browsers() -> bool:
     forbidden and would silently orphan the coroutine.
     """
     try:
-        from playwright.async_api import async_playwright  # noqa: F401
+        from playwright.async_api import async_playwright  # noqa: F401 - availability probe: the import itself is the check
     except ImportError:
         return False
 
@@ -118,6 +118,7 @@ def _ensure_playwright_browsers() -> bool:
     try:
         result = subprocess.run(
             [sys.executable, "-m", "playwright", "install", "chromium"],
+            check=False,  # the return code is inspected below, not raised
             capture_output=True,
             text=True,
             timeout=600,
@@ -127,7 +128,7 @@ def _ensure_playwright_browsers() -> bool:
             return True
         print(f"playwright install failed: {result.stderr}", file=sys.stderr)
         return False
-    except Exception as exc:  # pragma: no cover - environment-dependent
+    except (OSError, subprocess.TimeoutExpired) as exc:  # pragma: no cover - environment-dependent
         print(f"playwright install error: {exc}", file=sys.stderr)
         return False
 
@@ -139,7 +140,7 @@ async def _try_launch(async_playwright: Any) -> None:
 
 
 async def authenticate_with_browser(
-    save_path: Optional[Path] = None,
+    save_path: Path | None = None,
     timeout_s: int = 180,
     headless: bool = False,
 ) -> dict[str, Any]:
@@ -175,7 +176,7 @@ async def authenticate_with_browser(
 
             cookies = await context.cookies()
             await browser.close()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - any browser/SSO failure must surface as the error dict, not a traceback
         return {"success": False, "error": f"Login did not complete: {exc}"}
 
     kept_count = save_session_cookies(save_path, cookies)
