@@ -11,7 +11,7 @@ bending it (F19).
 
 from __future__ import annotations
 
-from typing import NamedTuple, Optional
+from typing import NamedTuple
 
 from httpx import Response
 
@@ -69,9 +69,9 @@ def _listing_rows(client, list_path, params, parse, rows_key):
 @common.tool_errors
 def grade_report(
     report_id: int,
-    mark: Optional[int] = None,
-    status: Optional[str] = None,
-    comment: Optional[str] = None,
+    mark: int | None = None,
+    status: str | None = None,
+    comment: str | None = None,
 ) -> str:
     """Проверить отчёт студента: поставить балл, статус и комментарий.
 
@@ -193,11 +193,11 @@ def grade_report(
 @common.tool_errors
 def edit_task(
     task_id: int,
-    deadline: Optional[str] = None,
-    visible: Optional[bool] = None,
-    forbid_late: Optional[bool] = None,
-    name: Optional[str] = None,
-    max_ball: Optional[int] = None,
+    deadline: str | None = None,
+    visible: bool | None = None,
+    forbid_late: bool | None = None,
+    name: str | None = None,
+    max_ball: int | None = None,
 ) -> str:
     """Изменить параметры задания: название, макс. балл, дедлайн, видимость, запрет загрузки (write).
 
@@ -236,7 +236,7 @@ def edit_task(
     if validation_error:
         return common._dump({"error": validation_error})
 
-    deadline_value: Optional[str] = None
+    deadline_value: str | None = None
     if deadline is not None:
         deadline_value = common._normalize_deadline(deadline)
         if deadline_value is None:
@@ -316,11 +316,11 @@ def create_material(
     name: str,
     subject: str,
     groups: list[str],
-    file_path: Optional[str] = None,
-    url: Optional[str] = None,
+    file_path: str | None = None,
+    url: str | None = None,
     visible: bool = False,
     notify: bool = False,
-    semester: Optional[str] = None,
+    semester: str | None = None,
 ) -> str:
     """Загрузить учебный материал — файл или внешнюю ссылку (write).
 
@@ -352,7 +352,7 @@ def create_material(
     if bool(file_path) == bool(url):
         return common._dump({"error": "укажите ровно один источник: file_path ИЛИ url"})
 
-    filename: Optional[str] = None
+    filename: str | None = None
     upload: tuple[str, bytes] | None = None
     if file_path:
         error, upload = common._read_upload(file_path)
@@ -462,7 +462,7 @@ def create_material(
 def edit_material(
     material_id: int,
     visible: bool,
-    semester: Optional[str] = None,
+    semester: str | None = None,
 ) -> str:
     """Переключить видимость учебного материала (write).
 
@@ -550,11 +550,11 @@ def create_notice(
     descr: str,
     subjects: list[str],
     groups: list[str],
-    notice_type: Optional[str] = None,
-    start: Optional[str] = None,
-    end: Optional[str] = None,
-    semester: Optional[str] = None,
-    file_path: Optional[str] = None,
+    notice_type: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    semester: str | None = None,
+    file_path: str | None = None,
 ) -> str:
     """Создать объявление для студентов (write).
 
@@ -590,14 +590,14 @@ def create_notice(
         semester: id семестра; по умолчанию — выбранный в форме портала ('28').
         file_path: необязательный вложенный файл (до 8 МБ).
     """
-    start_value: Optional[str] = None
+    start_value: str | None = None
     if start is not None:
         start_value = common._normalize_notice_datetime(start)
         if start_value is None:
             return common._dump(
                 {"error": "start должен быть ГГГГ-ММ-ДДTЧЧ:ММ или ДД.ММ.ГГГГ ЧЧ:ММ (или '')"}
             )
-    end_value: Optional[str] = None
+    end_value: str | None = None
     if end is not None:
         end_value = common._normalize_notice_datetime(end)
         if end_value is None:
@@ -605,7 +605,7 @@ def create_notice(
                 {"error": "end должен быть ГГГГ-ММ-ДДTЧЧ:ММ или ДД.ММ.ГГГГ ЧЧ:ММ (или '')"}
             )
 
-    filename: Optional[str] = None
+    filename: str | None = None
     upload: tuple[str, bytes] | None = None
     if file_path:
         error, upload = common._read_upload(file_path)

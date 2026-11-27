@@ -7,7 +7,7 @@ built on a MockTransport, so check_session's status interpretation and the
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 import httpx
 import pytest

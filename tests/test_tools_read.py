@@ -18,11 +18,11 @@ from pathlib import Path
 
 import httpx
 import pytest
-
 import test_pages as fx
 from fake_portal import FakeClient
-from guap_teacher_mcp import common, guard, pages, tools_read
 from mcp.server.mcpserver.exceptions import ToolError
+
+from guap_teacher_mcp import common, guard, pages, tools_read
 
 # Synthetic cabinet profile page (placeholder name; the labeled links feed
 # list_my_pages and the discover_teacher_routes walk).
@@ -67,6 +67,11 @@ def _no_sleep(monkeypatch) -> list[float]:
 
 def _calls_to(portal: FakeClient, path: str) -> list[dict]:
     return [c for c in portal.calls if c["path"] == path]
+
+
+def _saved_bytes(result: dict) -> bytes:
+    """Read the downloaded file (plain helper: pathlib reads stay out of async tests)."""
+    return Path(result["saved_to"]).read_bytes()
 
 
 # --- harness itself (FakeClient contract) ---------------------------------
@@ -179,7 +184,7 @@ async def test_check_auth_status_valid_session(call, monkeypatch, tmp_path) -> N
         def close(self) -> None:
             pass
 
-        def __enter__(self) -> "FakeSessionClient":
+        def __enter__(self) -> FakeSessionClient:
             return self
 
         def __exit__(self, *exc_info: object) -> None:
@@ -508,7 +513,7 @@ async def test_download_report_saves_inside_download_dir(
     saved = Path(result["saved_to"])
     assert saved.is_relative_to(tmp_path / "downloads")  # GUAP_DOWNLOAD_DIR won
     assert saved.name == "otchet_900001.pdf"
-    assert saved.read_bytes() == payload
+    assert _saved_bytes(result) == payload
     assert result["size_bytes"] == len(payload)
     assert result["report_id"] == 900001
 
@@ -774,7 +779,7 @@ async def test_download_url_saves_file(call, portal, tmp_path) -> None:
     saved = Path(result["saved_to"])
     assert saved.is_relative_to(tmp_path / "downloads")
     assert saved.name == "file_900001.pdf"
-    assert saved.read_bytes() == payload
+    assert _saved_bytes(result) == payload
     assert result["size_bytes"] == len(payload)
     assert result["url"] == url
 

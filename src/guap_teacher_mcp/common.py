@@ -20,7 +20,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 from urllib.parse import unquote
 
 import httpx
@@ -150,8 +149,8 @@ def _get_client() -> GuapClient:
 # while the stored cookie string is unchanged, so requests share one
 # connection pool instead of paying a fresh client per call. Only touch
 # these under _portal_lock (_authed_client/_shared_client do).
-_shared_client_obj: Optional[GuapClient] = None
-_shared_client_cookie: Optional[str] = None
+_shared_client_obj: GuapClient | None = None
+_shared_client_cookie: str | None = None
 
 
 def _shared_client() -> GuapClient:
@@ -219,7 +218,7 @@ def _scan_untrusted(source: str, rows: list[dict], fields: tuple[str, ...]) -> d
     return section
 
 
-def _map_tool_error(exc: Exception) -> Optional[ToolError]:
+def _map_tool_error(exc: Exception) -> ToolError | None:
     """Map a planned failure to the ToolError the model can read.
 
     Shared by the sync and async wrappers of `tool_errors` (one mapping,
@@ -274,7 +273,7 @@ def tool_errors(fn):
     return wrapper
 
 
-def _filters(**kwargs: Optional[str | int]) -> dict[str, str | int]:
+def _filters(**kwargs: str | int | None) -> dict[str, str | int]:
     """Drop None/empty filter values; keep the rest as query params."""
     return {k: v for k, v in kwargs.items() if v not in (None, "")}
 
@@ -314,7 +313,7 @@ def _checkbox_pairs(checkboxes: dict[str, bool]) -> list[tuple[str, str]]:
     return [(name, "on") for name, checked in checkboxes.items() if checked]
 
 
-def _normalize_deadline(value: str) -> Optional[str]:
+def _normalize_deadline(value: str) -> str | None:
     """Accept YYYY-MM-DD or DD.MM.YYYY ("" clears the deadline).
 
     Returns the YYYY-MM-DD the portal date input expects, or None when the
@@ -331,7 +330,7 @@ def _normalize_deadline(value: str) -> Optional[str]:
     return None
 
 
-def _display_mark(mark_point: Optional[str]) -> Optional[int | str]:
+def _display_mark(mark_point: str | None) -> int | str | None:
     """Best-effort int view of a markPoint value for MCP responses."""
     try:
         return int(mark_point)
@@ -339,7 +338,7 @@ def _display_mark(mark_point: Optional[str]) -> Optional[int | str]:
         return mark_point
 
 
-def _normalize_notice_datetime(value: str) -> Optional[str]:
+def _normalize_notice_datetime(value: str) -> str | None:
     """Accept YYYY-MM-DDTHH:MM or DD.MM.YYYY HH:MM ("" clears the field).
 
     Returns the YYYY-MM-DDTHH:MM the portal datetime-local inputs

@@ -10,7 +10,6 @@ from __future__ import annotations
 import time
 from datetime import date
 from pathlib import Path
-from typing import Optional
 
 import httpx
 from bs4 import BeautifulSoup
@@ -135,15 +134,15 @@ def get_page(path: str, excerpt_chars: int = common.MAX_PAGE_EXCERPT) -> str:
 
 @common.tool_errors
 def list_reports(
-    semester: Optional[str] = None,
-    subject: Optional[str] = None,
-    group: Optional[str] = None,
-    student: Optional[str] = None,
-    status: Optional[str] = None,
-    owner: Optional[str] = None,
+    semester: str | None = None,
+    subject: str | None = None,
+    group: str | None = None,
+    student: str | None = None,
+    status: str | None = None,
+    owner: str | None = None,
     per_page: int = 100,
     page: int = 1,
-    filters: Optional[list[str]] = None,
+    filters: list[str] | None = None,
 ) -> str:
     """Список отчётов студентов на проверку (только чтение).
 
@@ -234,7 +233,7 @@ def get_report(report_id: int) -> str:
 
 
 @common.tool_errors
-def download_report(report_id: int, save_dir: Optional[str] = None) -> str:
+def download_report(report_id: int, save_dir: str | None = None) -> str:
     """Скачать файл студенческого отчёта на диск (только чтение).
 
     GET /inside/professor/reports/{id}/download. Имя файла берётся из
@@ -266,14 +265,14 @@ def download_report(report_id: int, save_dir: Optional[str] = None) -> str:
 
 @common.tool_errors
 def list_tasks(
-    semester: Optional[str] = None,
-    subject: Optional[str] = None,
-    type: Optional[str] = None,
-    owner: Optional[str] = None,
-    text: Optional[str] = None,
+    semester: str | None = None,
+    subject: str | None = None,
+    type: str | None = None,
+    owner: str | None = None,
+    text: str | None = None,
     per_page: int = 100,
     page: int = 1,
-    filters: Optional[list[str]] = None,
+    filters: list[str] | None = None,
 ) -> str:
     """Мои задания как преподавателя (только чтение).
 
@@ -348,11 +347,11 @@ _SUBJECTS_PAGE_PAUSE_S = 1.0
 
 @common.tool_errors
 def list_subjects(
-    semester: Optional[str] = None,
-    group: Optional[str] = None,
-    type: Optional[str] = None,
-    controltype: Optional[str] = None,
-    page: Optional[int] = None,
+    semester: str | None = None,
+    group: str | None = None,
+    type: str | None = None,
+    controltype: str | None = None,
+    page: int | None = None,
     all_pages: bool = False,
 ) -> str:
     """Мои дисциплины в семестре (только чтение).
@@ -505,12 +504,12 @@ def get_student(student_id: int) -> str:
 
 @common.tool_errors
 def list_materials(
-    semester: Optional[str] = None,
-    subject: Optional[str] = None,
-    text: Optional[str] = None,
+    semester: str | None = None,
+    subject: str | None = None,
+    text: str | None = None,
     per_page: int = 100,
     page: int = 1,
-    filters: Optional[list[str]] = None,
+    filters: list[str] | None = None,
 ) -> str:
     """Мои учебные материалы (только чтение).
 
@@ -535,11 +534,11 @@ def list_materials(
 
 @common.tool_errors
 def list_notices(
-    semester: Optional[str] = None,
-    text: Optional[str] = None,
+    semester: str | None = None,
+    text: str | None = None,
     per_page: int = 100,
     page: int = 1,
-    filters: Optional[list[str]] = None,
+    filters: list[str] | None = None,
 ) -> str:
     """Мои объявления для студентов (только чтение).
 
@@ -616,7 +615,7 @@ def _allowed_download_url(url: str) -> bool:
 
 
 @common.tool_errors
-def download_url(url: str, save_dir: Optional[str] = None) -> str:
+def download_url(url: str, save_dir: str | None = None) -> str:
     """Скачать файл по ссылке с pro.guap.ru (материалы и т.п.; только чтение).
 
     Принимаются только пути/ссылки на pro.guap.ru (например, file_url из
@@ -668,14 +667,14 @@ def list_security_alerts(limit: int = 50) -> str:
 @common.tool_errors
 def get_schedule(
     view: str = "day",
-    date_iso: Optional[str] = None,
-    iso_year: Optional[int] = None,
-    iso_week: Optional[int] = None,
-    group: Optional[str] = None,
-    teacher: Optional[str] = None,
-    building: Optional[str] = None,
-    room: Optional[str] = None,
-    filters: Optional[list[str]] = None,
+    date_iso: str | None = None,
+    iso_year: int | None = None,
+    iso_week: int | None = None,
+    group: str | None = None,
+    teacher: str | None = None,
+    building: str | None = None,
+    room: str | None = None,
+    filters: list[str] | None = None,
 ) -> str:
     """Расписание занятий на день или неделю (только чтение).
 

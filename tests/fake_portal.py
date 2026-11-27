@@ -19,7 +19,7 @@ harness contract:
 
 from __future__ import annotations
 
-from typing import Callable, Optional, Union
+from collections.abc import Callable
 
 import httpx
 
@@ -29,7 +29,7 @@ from guap_teacher_mcp.client import (
     lost_session_reason,
 )
 
-RouteHandler = Union[httpx.Response, Callable[[Optional[dict]], httpx.Response]]
+RouteHandler = httpx.Response | Callable[[dict | None], httpx.Response]
 
 
 class FakeClient:
@@ -37,7 +37,7 @@ class FakeClient:
 
     def __init__(
         self,
-        routes: Optional[dict[str, RouteHandler]] = None,
+        routes: dict[str, RouteHandler] | None = None,
         *,
         session_valid: bool = True,
     ) -> None:
@@ -46,7 +46,7 @@ class FakeClient:
         self.calls: list[dict] = []
         self.check_session_calls = 0
 
-    def _respond(self, path: str, arg: Optional[dict]) -> httpx.Response:
+    def _respond(self, path: str, arg: dict | None) -> httpx.Response:
         route = self.routes.get(path)
         if route is None:
             return httpx.Response(404, text="not found")
@@ -57,7 +57,7 @@ class FakeClient:
     # -- GuapClient interface ------------------------------------------------
 
     def get(
-        self, path: str, params: Optional[dict] = None, *, readonly: bool = True
+        self, path: str, params: dict | None = None, *, readonly: bool = True
     ) -> httpx.Response:
         """GET a page; the readonly keyword is recorded and enforced like in
         GuapClient (the same is_state_changing check — one source of truth)."""
@@ -69,7 +69,7 @@ class FakeClient:
         return self._respond(path, params)
 
     def authenticated_get(
-        self, path: str, params: Optional[dict] = None, *, readonly: bool = True
+        self, path: str, params: dict | None = None, *, readonly: bool = True
     ) -> httpx.Response:
         """Mirror of GuapClient.authenticated_get: the session verdict comes
         from the real lost_session_reason (one source of truth), so a
@@ -87,7 +87,7 @@ class FakeClient:
         return self._respond(path, data)
 
     def post_multipart(
-        self, path: str, data: dict, files: Optional[dict] = None
+        self, path: str, data: dict, files: dict | None = None
     ) -> httpx.Response:
         self.calls.append(
             {"method": "POST", "path": path, "data": data, "files": files}
@@ -104,7 +104,7 @@ class FakeClient:
     def close(self) -> None:
         pass
 
-    def __enter__(self) -> "FakeClient":
+    def __enter__(self) -> FakeClient:
         return self
 
     def __exit__(self, *exc_info: object) -> None:
