@@ -2,14 +2,68 @@
 
 Plain functions registered by server.create_server() through the module's
 TOOLS list; shared plumbing is reached as ``common.<name>``, form parsing
-stays in pages.py.
+stays in pages.py. The form-editing tools (edit_task, edit_material) run
+their submissions through submit_form; grade_report and the two create
+tools keep their own copies — their page fetching, payload shape and
+pre-POST snapshot/confirmation do not fit the shared pipeline without
+bending it (F19).
 """
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import NamedTuple, Optional
+
+from httpx import Response
 
 from . import common, pages
+
+
+class _Submitted(NamedTuple):
+    """The pieces a submit_form run hands back to its tool.
+
+    page — the form-page GET; form — the form parsed from it ({} when the
+    page carried none, in which case nothing was posted); response — the
+    POST (None when the form was missing); after — the re-read form (None
+    when the POST failed or the form was missing).
+    """
+
+    page: Response
+    form: dict
+    response: Response | None
+    after: dict | None
+
+
+def submit_form(client, action_re, overlay, files, page_url):
+    """The five-step pipeline shared by the form-editing write tools (F19):
+    take the form, overlay the parameters, POST it, re-read the page and
+    hand the pieces back for the tool's answer.
+
+    The form page is fetched from page_url (a plain read-only GET) and
+    parsed with pages.parse_form_fields by action_re; overlay(form) builds
+    the payload from the parsed form; files carries a multipart upload
+    (both current callers submit plain forms and pass None). A missing
+    form stops before the POST and a failed POST (anything but 200/302)
+    stops before the re-read — the tool recognizes both from _Submitted
+    and returns its own error payload (its ids, its wording).
+    """
+    page = client.authenticated_get(page_url)
+    form = common._form_from_response(page, pages.parse_form_fields, action_re)
+    if not form:
+        return _Submitted(page, form, None, None)
+    response = client.post_form(form["action"], overlay(form))
+    if response.status_code not in (200, 302):
+        return _Submitted(page, form, response, None)
+    check = client.authenticated_get(page_url)
+    after = common._form_from_response(check, pages.parse_form_fields, action_re)
+    return _Submitted(page, form, response, after)
+
+
+def _listing_rows(client, list_path, params, parse, rows_key):
+    """One filtered listing of a create tool: the pre-POST snapshot and
+    the post-POST confirmation read the same filtered list (F19 folds the
+    duplicated GET + parse)."""
+    listing = client.authenticated_get(list_path, params=params)
+    return parse(listing.text, filters=[]).get(rows_key, [])
 
 
 @common.tool_errors
@@ -200,46 +254,39 @@ def edit_task(
                 {"error": "ссылка на редактирование не найдена", "task_id": task_id}
             )
 
-        edit = client.authenticated_get(edit_url)
-        form = common._form_from_response(
-            edit, pages.parse_form_fields, pages.TASK_UPDATE_ACTION_RE
+        def overlay(form: dict) -> list[tuple[str, str]]:
+            checkboxes = dict(form["checkboxes"])
+            if deadline_value is not None:
+                form["values"]["harddeadline"] = deadline_value
+            if name is not None:
+                form["values"]["name"] = name
+            if max_ball is not None:
+                form["values"]["markpoint"] = str(max_ball)
+            if visible is not None:
+                checkboxes["public"] = visible
+            if forbid_late is not None:
+                checkboxes["expulsionLine"] = forbid_late
+            return common._form_pairs(form["values"]) + common._checkbox_pairs(checkboxes)
+
+        submitted = submit_form(
+            client, pages.TASK_UPDATE_ACTION_RE, overlay, None, edit_url
         )
-        if not form:
+        if not submitted.form:
             return common._dump(
                 {
-                    "error": f"форма редактирования не найдена (HTTP {edit.status_code})",
+                    "error": f"форма редактирования не найдена (HTTP {submitted.page.status_code})",
+                    "task_id": task_id,
+                }
+            )
+        if submitted.after is None:
+            return common._dump(
+                {
+                    "error": f"HTTP {submitted.response.status_code} при отправке формы",
                     "task_id": task_id,
                 }
             )
 
-        checkboxes = dict(form["checkboxes"])
-        if deadline_value is not None:
-            form["values"]["harddeadline"] = deadline_value
-        if name is not None:
-            form["values"]["name"] = name
-        if max_ball is not None:
-            form["values"]["markpoint"] = str(max_ball)
-        if visible is not None:
-            checkboxes["public"] = visible
-        if forbid_late is not None:
-            checkboxes["expulsionLine"] = forbid_late
-
-        response = client.post_form(
-            form["action"],
-            common._form_pairs(form["values"]) + common._checkbox_pairs(checkboxes),
-        )
-        if response.status_code not in (200, 302):
-            return common._dump(
-                {
-                    "error": f"HTTP {response.status_code} при отправке формы",
-                    "task_id": task_id,
-                }
-            )
-
-        check = client.authenticated_get(edit_url)
-        after_form = common._form_from_response(
-            check, pages.parse_form_fields, pages.TASK_UPDATE_ACTION_RE
-        )
+        after_form = submitted.after
         after = {
             "deadline": after_form.get("values", {}).get("harddeadline"),
             "visible": after_form.get("checkboxes", {}).get("public"),
@@ -251,7 +298,7 @@ def edit_task(
     return common._dump(
         {
             "task_id": task_id,
-            "redirect": response.headers.get("location"),
+            "redirect": submitted.response.headers.get("location"),
             "submitted": {
                 "deadline": deadline_value,
                 "visible": visible,
@@ -351,12 +398,12 @@ def create_material(
         # A Laravel validation error answers with the same 302 as success,
         # and a same-named material may already exist (retry after a
         # timeout), so the name alone proves nothing.
-        snapshot = client.authenticated_get(
+        before_rows = _listing_rows(
+            client,
             "/inside/professor/materials",
-            params={"text": name, "perPage": 25, "semester": semester_value},
-        )
-        before_rows = pages.parse_materials(snapshot.text, filters=[]).get(
-            "materials", []
+            {"text": name, "perPage": 25, "semester": semester_value},
+            pages.parse_materials,
+            "materials",
         )
         before_ids = {row["material_id"] for row in before_rows}
         same_name_before = sum(1 for row in before_rows if row["name"] == name)
@@ -374,15 +421,16 @@ def create_material(
         # Confirm the upload: find the material in the list by exact name.
         # Search in the semester we posted to, not the portal default:
         # they differ when a material is created for a non-current semester.
-        listing = client.authenticated_get(
+        listing_rows = _listing_rows(
+            client,
             "/inside/professor/materials",
-            params={"text": name, "perPage": 25, "semester": semester_value},
+            {"text": name, "perPage": 25, "semester": semester_value},
+            pages.parse_materials,
+            "materials",
         )
         found = [
             row
-            for row in pages.parse_materials(listing.text, filters=[]).get(
-                "materials", []
-            )
+            for row in listing_rows
             if row["name"] == name and row["material_id"] not in before_ids
         ]
 
@@ -454,42 +502,38 @@ def edit_material(
             )
 
         edit_url = f"/inside/professor/materials/{semester_value}/{material_id}/edit"
-        edit = client.authenticated_get(edit_url)
-        form = common._form_from_response(
-            edit, pages.parse_form_fields, pages.MATERIAL_UPDATE_ACTION_RE
+
+        def overlay(form: dict) -> list[tuple[str, str]]:
+            checkboxes = dict(form["checkboxes"])
+            # Omit isNeedNotification entirely: an absent checkbox counts as
+            # off in Laravel, so re-saving never re-sends the mail
+            # notification.
+            checkboxes.pop("isNeedNotification", None)
+            checkboxes["isPublic"] = visible
+            return common._form_pairs(form["values"]) + common._checkbox_pairs(checkboxes)
+
+        submitted = submit_form(
+            client, pages.MATERIAL_UPDATE_ACTION_RE, overlay, None, edit_url
         )
-        if not form:
+        if not submitted.form:
             return common._dump(
                 {
-                    "error": f"форма правки материала не найдена (HTTP {edit.status_code})",
+                    "error": f"форма правки материала не найдена (HTTP {submitted.page.status_code})",
                     "material_id": material_id,
                     "edit_url": edit_url,
                 }
             )
-
-        checkboxes = dict(form["checkboxes"])
-        # Omit isNeedNotification entirely: an absent checkbox counts as off
-        # in Laravel, so re-saving never re-sends the mail notification.
-        checkboxes.pop("isNeedNotification", None)
-        checkboxes["isPublic"] = visible
-        response = client.post_form(
-            form["action"],
-            common._form_pairs(form["values"]) + common._checkbox_pairs(checkboxes),
-        )
-        if response.status_code not in (200, 302):
+        if submitted.after is None:
             return common._dump(
                 {
-                    "error": f"HTTP {response.status_code} при отправке формы",
+                    "error": f"HTTP {submitted.response.status_code} при отправке формы",
                     "material_id": material_id,
                 }
             )
 
-        # Re-read the form and report the actual state after the submit.
-        check = client.authenticated_get(edit_url)
-        after_form = common._form_from_response(
-            check, pages.parse_form_fields, pages.MATERIAL_UPDATE_ACTION_RE
-        )
-        after = {"visible": after_form.get("checkboxes", {}).get("isPublic")}
+        # The re-read inside the pipeline reports the actual state after
+        # the submit.
+        after = {"visible": submitted.after.get("checkboxes", {}).get("isPublic")}
 
     return common._dump(
         {
@@ -655,12 +699,12 @@ def create_notice(
         # snapshot. A Laravel validation error answers with the same 302 as
         # success, and a same-titled notice may already exist (retry after
         # a timeout), so the title alone proves nothing.
-        snapshot = client.authenticated_get(
+        before_rows = _listing_rows(
+            client,
             "/inside/professor/notice/new",
-            params={"text": title, "semester": semester_value},
-        )
-        before_rows = pages.parse_notices(snapshot.text, filters=[]).get(
-            "notices", []
+            {"text": title, "semester": semester_value},
+            pages.parse_notices,
+            "notices",
         )
         before_ids = {row["notice_id"] for row in before_rows}
         same_name_before = sum(1 for row in before_rows if row["title"] == title)
@@ -678,15 +722,16 @@ def create_notice(
         # Confirm the creation: find the notice in the list by exact title.
         # Search in the semester we posted to, not the portal default:
         # they differ when a notice is created for a non-current semester.
-        listing = client.authenticated_get(
+        listing_rows = _listing_rows(
+            client,
             "/inside/professor/notice/new",
-            params={"text": title, "semester": semester_value},
+            {"text": title, "semester": semester_value},
+            pages.parse_notices,
+            "notices",
         )
         found = [
             row
-            for row in pages.parse_notices(listing.text, filters=[]).get(
-                "notices", []
-            )
+            for row in listing_rows
             if row["title"] == title and row["notice_id"] not in before_ids
         ]
 
