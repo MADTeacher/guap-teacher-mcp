@@ -681,6 +681,16 @@ async def test_download_url_rejects_foreign_hosts(call, portal) -> None:
     assert portal.calls == []
 
 
+@pytest.mark.asyncio
+async def test_download_url_refuses_unparseable_urls(call, portal) -> None:
+    # A URL httpx cannot parse (non-printable character, invalid port) is
+    # refused with the same answer as a foreign host, not an opaque crash.
+    for url in ("/inside/x\x00y.pdf", "https://pro.guap.ru:bad/file.pdf"):
+        result = await call("download_url", url=url)
+        assert result == {"error": "разрешены только ссылки pro.guap.ru"}
+    assert portal.calls == []
+
+
 # --- list_security_alerts ---------------------------------------------------
 
 

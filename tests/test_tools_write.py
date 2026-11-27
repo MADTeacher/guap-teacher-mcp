@@ -780,6 +780,33 @@ async def test_create_notice_falls_back_to_default_semester_and_first_type(
 
 
 @pytest.mark.asyncio
+async def test_create_notice_default_type_comes_from_the_form(call, portal) -> None:
+    title = "Тестовое объявление"
+    portal.routes["/inside/professor/notice/create/28"] = httpx.Response(
+        200, text=fx.NOTICE_CREATE_HTML
+    )
+    portal.routes[NOTICE_POST_ACTION] = httpx.Response(302)
+    portal.routes["/inside/professor/notice/new"] = httpx.Response(
+        200, text=EMPTY_NOTICES_LISTING
+    )
+    result = await call(
+        "create_notice",
+        title=title,
+        descr="",
+        subjects=["900001"],
+        groups=["900002"],
+        semester="28",
+    )
+    # notice_type=None submits what the form itself carries: the parser
+    # already mirrors the browser (a select without a marked option submits
+    # its first option), so the tool must not re-derive the fallback.
+    post = portal.calls[-2]
+    assert dict(post["data"])["type"] == "info"
+    assert result["submitted"]["type"] == "info"
+    assert result["created"] is False
+
+
+@pytest.mark.asyncio
 async def test_create_notice_validates_datetimes_before_any_request(call, portal) -> None:
     bad_start = await call(
         "create_notice",

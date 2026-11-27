@@ -200,3 +200,29 @@ def test_client_get_readonly_false_allows_form_routes() -> None:
             response = client.get(path, readonly=False)
             assert response.status_code == 200
     assert hits == form_paths
+
+
+# A path the URL parser rejects (a non-printable character, an invalid
+# port) must fail closed: it counts as state-changing, so the read-only
+# boundary refuses it before anything is built or sent.
+UNPARSEABLE_PATHS = [
+    "/inside/professor/tasks/900001\x00show",  # non-printable ASCII
+    "https://pro.guap.ru:bad/inside/profile",  # invalid port
+]
+
+
+def test_readonly_boundary_fails_closed_on_unparseable_paths() -> None:
+    for path in UNPARSEABLE_PATHS:
+        assert is_state_changing(path), path
+
+    # Valid absolute portal URLs must stay on the allowed side of the same
+    # branch.
+    assert not is_state_changing("https://pro.guap.ru/inside/profile")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request may even be built")
+
+    with make_client(handler) as client:
+        for path in UNPARSEABLE_PATHS:
+            with pytest.raises(PermissionError):
+                client.get(path)

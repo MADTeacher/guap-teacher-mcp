@@ -53,3 +53,49 @@ def test_scan_untrusted_clean_rows_no_flags(tmp_path, monkeypatch) -> None:
     )
     assert section["flags"] == []
     assert "warning" not in section
+
+
+def test_scan_untrusted_skips_the_journal_without_flags(tmp_path, monkeypatch) -> None:
+    # A clean scan has nothing to journal: append_alerts must not even run,
+    # so the journal file is never opened for clean reads.
+    from guap_teacher_mcp import guard, server
+
+    monkeypatch.setenv("GUAP_DOWNLOAD_DIR", str(tmp_path))
+    appends: list[tuple[object, list]] = []
+    monkeypatch.setattr(
+        guard,
+        "append_alerts",
+        lambda path, entries: appends.append((path, entries)),
+    )
+    section = server._scan_untrusted(
+        "get_task:1", [{"student": "А.", "student_comment": "готово"}], ("student_comment",)
+    )
+    assert section["flags"] == []
+    assert appends == []
+
+
+# --- upload helper (_read_upload) --------------------------------------------
+
+def test_read_upload_reports_missing_and_oversized_files(tmp_path) -> None:
+    from guap_teacher_mcp import server
+
+    absent = tmp_path / "absent.pdf"
+    error, upload = server._read_upload(str(absent))
+    assert error == f"файл не найден: {absent}"
+    assert upload is None
+
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (server.MAX_UPLOAD_SIZE + 1))
+    error, upload = server._read_upload(str(big))
+    assert error == "файл больше 8 МБ (лимит портала)"
+    assert upload is None
+
+
+def test_read_upload_returns_name_and_payload(tmp_path) -> None:
+    from guap_teacher_mcp import server
+
+    source = tmp_path / "lekciya_900001.pdf"
+    source.write_bytes(b"%PDF-1.4 test")
+    error, upload = server._read_upload(str(source))
+    assert error is None
+    assert upload == ("lekciya_900001.pdf", b"%PDF-1.4 test")

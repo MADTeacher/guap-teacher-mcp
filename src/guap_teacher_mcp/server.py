@@ -18,9 +18,9 @@ as read-only skill:// resources (Skills over MCP).
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
+from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
@@ -35,9 +35,10 @@ from mcp.types import ToolAnnotations
 from . import discover
 from . import guard
 from . import pages
+from . import skills
 from .auth import authenticate_with_browser, load_cookie_string, session_path
 from .client import GuapClient, NotAuthenticatedError
-from guap_teacher_mcp import skills
+from .paths import default_download_dir
 
 mcp = MCPServer("guap-teacher")
 
@@ -63,19 +64,7 @@ AUTH = ToolAnnotations(
 )
 
 MAX_PAGE_EXCERPT = 4000
-MAX_MATERIAL_SIZE = 8 * 1024 * 1024  # portal-side upload limit
-DEFAULT_DOWNLOAD_DIR_NAME = ".guap_mcp_tmp"
-
-
-def default_download_dir() -> Path:
-    """Download dir for report/material files (overridable via GUAP_DOWNLOAD_DIR).
-
-    Defaults to '<cwd>/.guap_mcp_tmp': the MCP server is launched from the
-    workspace (uv --directory <workspace> run), so student files stay inside
-    the workspace instead of leaking to ~/Downloads.
-    """
-    env = os.environ.get("GUAP_DOWNLOAD_DIR")
-    return Path(env) if env else Path.cwd() / DEFAULT_DOWNLOAD_DIR_NAME
+MAX_UPLOAD_SIZE = 8 * 1024 * 1024  # portal-side upload limit
 
 FILENAME_IN_CD = re.compile(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)\"?", re.IGNORECASE)
 
@@ -133,6 +122,21 @@ def _save_download(out_dir: Path, response: Response, fallback_name: str) -> Pat
     return target
 
 
+def _read_upload(file_path: str) -> tuple[str | None, tuple[str, bytes] | None]:
+    """Read a local file for a multipart upload.
+
+    Returns (None, (filename, payload)) on success, or (error, None) with a
+    ready Russian message when the file is missing or above MAX_UPLOAD_SIZE
+    (the portal limit shared by material and notice attachments).
+    """
+    source = Path(file_path)
+    if not source.is_file():
+        return f"файл не найден: {file_path}", None
+    if source.stat().st_size > MAX_UPLOAD_SIZE:
+        return "файл больше 8 МБ (лимит портала)", None
+    return None, (source.name, source.read_bytes())
+
+
 def _get_client() -> GuapClient:
     cookie = load_cookie_string()
     if not cookie:
@@ -170,10 +174,11 @@ def _scan_untrusted(source: str, rows: list[dict], fields: tuple[str, ...]) -> d
             flags.append({"student": row.get("student"), **flag})
             entries.append(guard.build_entry(source, flag, row.get("student")))
     log_path = guard.alerts_path(default_download_dir())
-    try:
-        guard.append_alerts(log_path, entries)
-    except OSError:
-        pass
+    if entries:
+        try:
+            guard.append_alerts(log_path, entries)
+        except OSError:
+            pass
     section: dict[str, object] = {"flags": flags, "alerts_log": str(log_path)}
     if flags:
         section["warning"] = (
@@ -351,6 +356,18 @@ def _form_pairs(values: dict[str, object]) -> list[tuple[str, str]]:
         else:
             pairs.append((key, str(value)))
     return pairs
+
+
+def _form_from_response(
+    response: Response, parse: Callable[[str, object], dict], arg: object
+) -> dict:
+    """`parse(response.text, arg)` for a 200 response; {} otherwise.
+
+    Every form parser of pages.py takes the HTML plus a second argument (an
+    action regex or a report id); the write tools route all their form
+    fetches through this helper, so «the form, if 200» is written once.
+    """
+    return parse(response.text, arg) if response.status_code == 200 else {}
 
 
 def _checkbox_pairs(checkboxes: dict[str, bool]) -> list[tuple[str, str]]:
@@ -610,11 +627,11 @@ async def grade_report(
 
         # Re-read the card and report the actual state after the submit.
         check = client.get(f"/inside/professor/reports/{report_id}/edit")
-        after = (
-            pages.parse_report_review_form(check.text, report_id)
-            if check.status_code == 200
-            else {"fields": {}, "status_options": []}
-        )
+        after = _form_from_response(check, pages.parse_report_review_form, report_id)
+        # parse_report_review_form always carries both keys on a 200 page;
+        # the defaults only fill the {} a non-200 re-read leaves behind.
+        after.setdefault("fields", {})
+        after.setdefault("status_options", [])
         check_label = dict(
             (o["value"], o["label"]) for o in after["status_options"]
         ).get(after["fields"].get("status", ""), None)
@@ -701,10 +718,8 @@ async def edit_task(
             )
 
         edit = client.get(edit_url)
-        form = (
-            pages.parse_form_fields(edit.text, pages.TASK_UPDATE_ACTION_RE)
-            if edit.status_code == 200
-            else {}
+        form = _form_from_response(
+            edit, pages.parse_form_fields, pages.TASK_UPDATE_ACTION_RE
         )
         if not form:
             return _dump(
@@ -739,10 +754,8 @@ async def edit_task(
             )
 
         check = client.get(edit_url)
-        after_form = (
-            pages.parse_form_fields(check.text, pages.TASK_UPDATE_ACTION_RE)
-            if check.status_code == 200
-            else {}
+        after_form = _form_from_response(
+            check, pages.parse_form_fields, pages.TASK_UPDATE_ACTION_RE
         )
         after = {
             "deadline": after_form.get("values", {}).get("harddeadline"),
@@ -810,15 +823,12 @@ async def create_material(
         return _dump({"error": "укажите ровно один источник: file_path ИЛИ url"})
 
     filename: Optional[str] = None
-    payload: Optional[bytes] = None
+    upload: tuple[str, bytes] | None = None
     if file_path:
-        source = Path(file_path)
-        if not source.is_file():
-            return _dump({"error": f"файл не найден: {file_path}"})
-        if source.stat().st_size > MAX_MATERIAL_SIZE:
-            return _dump({"error": "файл больше 8 МБ (лимит портала)"})
-        filename = source.name
-        payload = source.read_bytes()
+        error, upload = _read_upload(file_path)
+        if error:
+            return _dump({"error": error})
+        filename = upload[0]
 
     with _authed_client() as client:
         # The create route is state-changing (/create): fetched explicitly
@@ -826,10 +836,8 @@ async def create_material(
         create_page = client.get(
             "/inside/professor/materials/create", readonly=False
         )
-        form = (
-            pages.parse_form_fields(create_page.text, pages.MATERIALS_STORE_ACTION_RE)
-            if create_page.status_code == 200
-            else {}
+        form = _form_from_response(
+            create_page, pages.parse_form_fields, pages.MATERIALS_STORE_ACTION_RE
         )
         if not form:
             return _dump(
@@ -859,7 +867,7 @@ async def create_material(
         # only when a same-named row carries an id absent from the snapshot.
         # A Laravel validation error answers with the same 302 as success,
         # and a same-named material may already exist (retry after a
-        # timeout), so the name alone proves nothing (F15).
+        # timeout), so the name alone proves nothing.
         snapshot = client.get(
             "/inside/professor/materials",
             params={"text": name, "perPage": 25, "semester": semester_value},
@@ -870,7 +878,7 @@ async def create_material(
         before_ids = {row["material_id"] for row in before_rows}
         same_name_before = sum(1 for row in before_rows if row["name"] == name)
 
-        files = {"file": (filename, payload or b"")} if payload is not None else None
+        files = {"file": upload} if upload is not None else None
         response = client.post_multipart(form["action"], pairs, files)
         if response.status_code not in (200, 302):
             return _dump(
@@ -964,10 +972,8 @@ async def edit_material(
 
         edit_url = f"/inside/professor/materials/{semester_value}/{material_id}/edit"
         edit = client.get(edit_url)
-        form = (
-            pages.parse_form_fields(edit.text, pages.MATERIAL_UPDATE_ACTION_RE)
-            if edit.status_code == 200
-            else {}
+        form = _form_from_response(
+            edit, pages.parse_form_fields, pages.MATERIAL_UPDATE_ACTION_RE
         )
         if not form:
             return _dump(
@@ -997,10 +1003,8 @@ async def edit_material(
 
         # Re-read the form and report the actual state after the submit.
         check = client.get(edit_url)
-        after_form = (
-            pages.parse_form_fields(check.text, pages.MATERIAL_UPDATE_ACTION_RE)
-            if check.status_code == 200
-            else {}
+        after_form = _form_from_response(
+            check, pages.parse_form_fields, pages.MATERIAL_UPDATE_ACTION_RE
         )
         after = {"visible": after_form.get("checkboxes", {}).get("isPublic")}
 
@@ -1010,15 +1014,6 @@ async def edit_material(
             "submitted": {"visible": visible, "semester": semester_value},
             "after": after,
         }
-    )
-
-
-def _notice_form(response: Response) -> dict:
-    """Parse the notice create form out of a response ({} when absent)."""
-    return (
-        pages.parse_form_fields(response.text, pages.NOTICE_STORE_ACTION_RE)
-        if response.status_code == 200
-        else {}
     )
 
 
@@ -1084,15 +1079,12 @@ async def create_notice(
             )
 
     filename: Optional[str] = None
-    payload: Optional[bytes] = None
+    upload: tuple[str, bytes] | None = None
     if file_path:
-        source = Path(file_path)
-        if not source.is_file():
-            return _dump({"error": f"файл не найден: {file_path}"})
-        if source.stat().st_size > MAX_MATERIAL_SIZE:
-            return _dump({"error": "файл больше 8 МБ (лимит портала)"})
-        filename = source.name
-        payload = source.read_bytes()
+        error, upload = _read_upload(file_path)
+        if error:
+            return _dump({"error": error})
+        filename = upload[0]
 
     with _authed_client() as client:
         # The create route is state-changing (/create): fetched explicitly
@@ -1103,7 +1095,9 @@ async def create_notice(
             else "/inside/professor/notice/create",
             readonly=False,
         )
-        form = _notice_form(create_page)
+        form = _form_from_response(
+            create_page, pages.parse_form_fields, pages.NOTICE_STORE_ACTION_RE
+        )
         if not form and not semester:
             # The create route may require the semester segment (sidebar
             # links always carry it); take the portal default from the
@@ -1117,7 +1111,9 @@ async def create_notice(
                     f"/inside/professor/notice/create/{default_semester}",
                     readonly=False,
                 )
-                form = _notice_form(create_page)
+                form = _form_from_response(
+                    create_page, pages.parse_form_fields, pages.NOTICE_STORE_ACTION_RE
+                )
         if not form:
             return _dump(
                 {
@@ -1130,9 +1126,10 @@ async def create_notice(
 
         type_options = form["selects"].get("type", {}).get("options") or None
         if notice_type is None:
-            # A single <select> without a selected option submits its first
-            # option in a browser; mirror that.
-            resolved_type = (type_options or pages.KNOWN_NOTICE_TYPES)[0]
+            # The parser already mirrors the browser: a select with no
+            # marked option carries its first option in form["values"].
+            type_value = form["values"].get("type", "")
+            type_reported: object = type_value
         else:
             resolved_type = pages.resolve_notice_type(notice_type, type_options)
             if resolved_type is None:
@@ -1142,6 +1139,8 @@ async def create_notice(
                         "type_options": type_options or pages.KNOWN_NOTICE_TYPES,
                     }
                 )
+            type_value = resolved_type["value"]
+            type_reported = resolved_type
 
         semester_value = semester or form["values"].get("semester") or ""
         data = {
@@ -1149,7 +1148,7 @@ async def create_notice(
             "semester": semester_value,
             "title": title,
             "descr": descr,
-            "type": resolved_type["value"],
+            "type": type_value,
             "upload-deleted": form["values"].get("upload-deleted", ""),
         }
         if start_value is not None:
@@ -1166,7 +1165,7 @@ async def create_notice(
         # only when a same-titled row carries an id absent from the
         # snapshot. A Laravel validation error answers with the same 302 as
         # success, and a same-titled notice may already exist (retry after
-        # a timeout), so the title alone proves nothing (F15).
+        # a timeout), so the title alone proves nothing.
         snapshot = client.get(
             "/inside/professor/notice/new",
             params={"text": title, "semester": semester_value},
@@ -1177,7 +1176,7 @@ async def create_notice(
         before_ids = {row["notice_id"] for row in before_rows}
         same_name_before = sum(1 for row in before_rows if row["title"] == title)
 
-        files = {"upload": (filename, payload or b"")} if payload is not None else None
+        files = {"upload": upload} if upload is not None else None
         response = client.post_multipart(form["action"], pairs, files)
         if response.status_code not in (200, 302):
             return _dump(
@@ -1213,7 +1212,7 @@ async def create_notice(
             "descr": descr,
             "subjects": subjects,
             "groups": groups,
-            "type": resolved_type,
+            "type": type_reported,
             "start": start_value,
             "end": end_value,
             "semester": semester_value,
@@ -1535,7 +1534,7 @@ async def get_notice(notice_id: int, semester: str) -> str:
     """
     if not str(semester).isdigit():
         # The semester goes straight into the path: digits only, before any
-        # request is built (read-only tool, F04).
+        # request is built (read-only tool).
         return _dump({"error": "semester должен быть числом (id семестра)"})
     path = f"/inside/professor/notice/{notice_id}/{semester}"
     with _authed_client() as client:
@@ -1553,9 +1552,14 @@ def _allowed_download_url(url: str) -> bool:
 
     The host is compared exactly (parsed, lower-cased), so lookalike hosts
     such as pro.guap.ru.evil.example or URLs that merely mention the portal
-    (evil.example/?next=https://pro.guap.ru) are refused.
+    (evil.example/?next=https://pro.guap.ru) are refused. A URL the parser
+    rejects (an invalid port, non-printable characters) is refused too:
+    fail closed.
     """
-    parsed = httpx.URL(url)
+    try:
+        parsed = httpx.URL(url)
+    except (httpx.InvalidURL, UnicodeError):
+        return False
     if parsed.scheme or parsed.host:
         return parsed.scheme == "https" and parsed.host == "pro.guap.ru"
     return parsed.path.startswith("/")
@@ -1643,7 +1647,7 @@ async def get_schedule(
             date.fromisoformat(date_iso)
         except ValueError:
             # date_iso goes straight into the path: only ГГГГ-ММ-ДД is
-            # accepted, before any request is built (read-only tool, F04).
+            # accepted, before any request is built (read-only tool).
             return _dump({"error": "date_iso должен быть датой в виде ГГГГ-ММ-ДД"})
     if view == "day":
         day = date_iso or date.today().isoformat()
