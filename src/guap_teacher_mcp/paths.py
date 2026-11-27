@@ -1,8 +1,7 @@
 """Light path helpers shared by the CLI and the MCP server.
 
 Standard library only: ``guap-teacher alerts`` and ``skills diff`` must stay
-importable without pulling in the heavy MCP server module (a later task
-switches server.py itself to these helpers).
+importable without pulling in the heavy MCP server module.
 """
 
 from __future__ import annotations

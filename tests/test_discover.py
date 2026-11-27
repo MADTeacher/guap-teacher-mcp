@@ -61,6 +61,28 @@ def test_inside_path_rejects_foreign_and_bare_paths() -> None:
     assert _inside_path("//evil.example/inside/x") is None
 
 
+def test_inside_path_returns_none_for_unparseable_hrefs() -> None:
+    # A href that cannot be parsed (bad port, control character, malformed
+    # punycode label) is not a cabinet link and must not raise.
+    assert _inside_path("https://example.com:abc/inside/x") is None
+    assert _inside_path("\x7f") is None
+    assert _inside_path("https://xn--a.example/inside/x") is None
+
+
+def test_extract_functions_skip_unparseable_links() -> None:
+    # One broken href on a page must not take the whole link scan down.
+    page = """
+<html><body>
+  <a href="/inside/profile">Профиль</a>
+  <a href="https://example.com:abc/inside/x">Битая ссылка</a>
+</body></html>
+"""
+    assert extract_inside_links(page) == {"/inside/profile"}
+    labeled = extract_inside_links_labeled(page)
+    assert [item["path"] for item in labeled] == ["/inside/profile"]
+    assert [item["text"] for item in labeled] == ["Профиль"]
+
+
 def test_extract_inside_links_filters_and_dedupes() -> None:
     links = extract_inside_links(PROFILE_HTML)
     assert links == {

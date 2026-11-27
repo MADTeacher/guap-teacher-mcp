@@ -53,12 +53,20 @@ def _inside_path(href: str) -> str | None:
     the path becomes empty), and only paths starting with /inside (but not
     /inside itself) count. Absolute links are parsed properly: they must
     point at exactly pro.guap.ru, so a foreign link whose query merely
-    mentions a cabinet URL is not mistaken for a cabinet path.
+    mentions a cabinet URL is not mistaken for a cabinet path. A href that
+    cannot be parsed (bad port, control character, malformed punycode) is
+    not a cabinet link: None, never an exception.
     """
-    url = httpx.URL(href)
-    if (url.scheme or url.host) and url.host != "pro.guap.ru":
+    try:
+        url = httpx.URL(href)
+        scheme, host, path = url.scheme, url.host, url.path
+    except (httpx.InvalidURL, UnicodeError):
+        # httpx.InvalidURL (bad port/control chars) and idna errors
+        # (UnicodeError, raised lazily on .host) both mean: unparseable.
         return None
-    path = url.path.rstrip("/") or url.path
+    if (scheme or host) and host != "pro.guap.ru":
+        return None
+    path = path.rstrip("/") or path
     if path.startswith("/inside") and path != "/inside":
         return path
     return None

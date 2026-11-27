@@ -45,6 +45,8 @@ HOSTS_ALLOWLIST = {
     "evil.example",      # attack example (F03/F02 tests) that must be refused
     # attack example impersonating the portal (F02 tests) that must be refused
     "pro.guap.ru.evil.example",
+    # malformed-punycode link that must be skipped, not raise (task 20 tests)
+    "xn--a.example",
 }
 
 # Invented profile ids in generic route-shape examples (route
