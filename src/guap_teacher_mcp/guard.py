@@ -143,6 +143,23 @@ _MIXED_SCRIPT_RE = re.compile(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё'’\
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
 
+# Visually confusable Cyrillic/Latin letter pairs. Rules run not only on
+# the raw text but also on de-obfuscated copies where every lookalike
+# letter is folded to the other alphabet (both directions), so a single
+# homoglyph ("Ignоre" with a Cyrillic "о") can no longer hide a keyword.
+_FOLD: list[tuple[str, str]] = [
+    ("а", "a"), ("е", "e"), ("о", "o"), ("р", "p"), ("с", "c"), ("х", "x"),
+    ("у", "y"), ("к", "k"), ("м", "m"), ("т", "t"), ("н", "h"), ("в", "b"),
+]
+_TO_LATIN: dict[int, str] = {
+    **{ord(cyr): lat for cyr, lat in _FOLD},
+    **{ord(cyr.upper()): lat.upper() for cyr, lat in _FOLD},
+}
+_TO_CYRILLIC: dict[int, str] = {
+    **{ord(lat): cyr for cyr, lat in _FOLD},
+    **{ord(lat.upper()): cyr.upper() for cyr, lat in _FOLD},
+}
+
 
 def _visualize(text: str) -> str:
     """Render invisible characters visibly (``⟨U+200B⟩``) for excerpts."""
@@ -165,23 +182,53 @@ def scan_text(text: str) -> list[dict]:
     """Scan one string, return flags sorted by severity (high first).
 
     Pure function over plain text; an empty/None-ish input yields no
-    flags. Invisible characters and mixed-script words are reported as
+    flags. Keyword rules run over the raw text first, then over
+    de-obfuscated copies: invisible characters removed and lookalike
+    Cyrillic/Latin letters folded in both directions. A single
+    zero-width character or homoglyph therefore can no longer downgrade
+    a high finding to a low marker. Excerpts are always cut from the
+    ORIGINAL text (invisible characters visualised), located through an
+    index map of the stripped copy, and each rule fires at most once per
+    text. Invisible characters and mixed-script words are reported as
     ``low`` obfuscation markers even when no keyword rule fires.
     """
     if not text:
         return []
     flags: list[dict] = []
+    fired: set[str] = set()
+
+    def _add(rule: Rule, start: int) -> None:
+        fired.add(rule.rule_id)
+        flags.append(
+            {
+                "severity": rule.severity,
+                "rule": rule.rule_id,
+                "description": rule.description,
+                "excerpt": _excerpt(text, start),
+            }
+        )
+
     for rule in _RULES:
         match = rule.pattern.search(text)
         if match:
-            flags.append(
-                {
-                    "severity": rule.severity,
-                    "rule": rule.rule_id,
-                    "description": rule.description,
-                    "excerpt": _excerpt(text, match.start()),
-                }
-            )
+            _add(rule, match.start())
+
+    # De-obfuscated passes: drop invisible characters, keeping an index
+    # map back into the original text so excerpts stay faithful.
+    stripped_chars: list[str] = []
+    source_index: list[int] = []
+    for pos, ch in enumerate(text):
+        if not _INVISIBLE_RE.match(ch):
+            stripped_chars.append(ch)
+            source_index.append(pos)
+    stripped = "".join(stripped_chars)
+    for variant in (stripped.translate(_TO_LATIN), stripped.translate(_TO_CYRILLIC)):
+        for rule in _RULES:
+            if rule.rule_id in fired:
+                continue  # one flag per rule per text
+            match = rule.pattern.search(variant)
+            if match:
+                _add(rule, source_index[match.start()])
     invisible = _INVISIBLE_RE.search(text)
     if invisible:
         flags.append(
