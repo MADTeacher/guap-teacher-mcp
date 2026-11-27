@@ -21,11 +21,13 @@ import argparse
 import datetime
 import json
 import sys
+import zipfile
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
+from openpyxl.utils.exceptions import InvalidFileException
 
 SHEET = "Протокол"
 DEFAULT_PORTAL_STATUS = "не выставлено"
@@ -95,22 +97,67 @@ def _open_sheet(path: Path):
     return wb, ws
 
 
-def append_records(records: dict | list[dict], path: str | Path) -> list[int]:
-    """Append review record(s) to the journal; returns 1-based row numbers."""
+def _norm(value: object) -> object:
+    """Normalize a value for comparison: xlsx round-trips "" to None."""
+    return "" if value in (None, "") else value
+
+
+def _record_key(record: dict) -> tuple:
+    """All journal-column values of a record — the duplicate-detection key."""
+    return tuple(_norm(_cell_value(record, field)) for _, field, _, _ in COLUMNS)
+
+
+def _row_key(ws, row: int, hmap: dict[str, int]) -> tuple:
+    """All journal-column values of a sheet row — the duplicate-detection key."""
+    return tuple(
+        _norm(ws.cell(row=row, column=hmap[header]).value)
+        for header, _, _, _ in COLUMNS
+    )
+
+
+def _append_records(
+    records: dict | list[dict], path: str | Path
+) -> tuple[list[int], int]:
+    """Append record(s) skipping exact duplicates; returns (rows, duplicates).
+
+    A record whose journal-column values all equal an existing row's is
+    already journaled: it is not written a second time, and its row number
+    is the existing one.
+    """
     path = Path(path)
     items = records if isinstance(records, list) else [records]
     wb, ws = _open_sheet(path)
     hmap = _header_map(ws)
-    written: list[int] = []
+    seen: dict[tuple, int] = {}
+    for r in range(2, ws.max_row + 1):
+        seen.setdefault(_row_key(ws, r, hmap), r)
+    rows: list[int] = []
+    duplicates = 0
     for record in items:
+        key = _record_key(record)
+        if key in seen:
+            rows.append(seen[key])
+            duplicates += 1
+            continue
         row = ws.max_row + 1
         for header, field, _, wrap in COLUMNS:
             cell = ws.cell(row=row, column=hmap[header], value=_cell_value(record, field))
             if wrap:
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
-        written.append(row)
+        seen[key] = row
+        rows.append(row)
     wb.save(path)
-    return written
+    return rows, duplicates
+
+
+def append_records(records: dict | list[dict], path: str | Path) -> list[int]:
+    """Append review record(s) to the journal; returns 1-based row numbers.
+
+    Idempotent: a record identical to an existing row (all journal columns
+    equal) is not appended again — its existing row number is returned.
+    """
+    rows, _ = _append_records(records, path)
+    return rows
 
 
 def read_rows(path: str | Path) -> list[dict]:
@@ -216,14 +263,23 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "append":
             records = json.loads(Path(args.json).read_text(encoding="utf-8"))
-            rows = append_records(records, args.xlsx)
-            print(f"appended {len(rows)} row(s) -> {args.xlsx}")
+            rows, duplicates = _append_records(records, args.xlsx)
+            message = f"appended {len(rows) - duplicates} row(s) -> {args.xlsx}"
+            if duplicates:
+                message += f", skipped {duplicates} duplicate(s)"
+            print(message)
         elif args.cmd == "pending":
             print(json.dumps(pending_rows(args.xlsx), ensure_ascii=False, indent=2))
         else:
             row = mark_posted(args.xlsx, args.report_id, mark=args.mark, date=args.date)
             print(json.dumps(row, ensure_ascii=False, indent=2))
-    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        zipfile.BadZipFile,
+        InvalidFileException,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0

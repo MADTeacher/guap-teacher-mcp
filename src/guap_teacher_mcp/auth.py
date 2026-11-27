@@ -1,8 +1,8 @@
 """Playwright-based authentication for pro.guap.ru.
 
 Opens a browser, the teacher logs in through GUAP SSO (Keycloak) manually,
-and the resulting session cookies are stored for reuse by the HTTP client.
-No credentials are ever handled by this code.
+and only the portal's own cookies are stored for reuse by the HTTP client,
+in an owner-only file. No credentials are ever handled by this code.
 """
 
 from __future__ import annotations
@@ -24,6 +24,11 @@ LOGIN_ENTRY_URL = f"{GUAP_URL}/inside/profile"
 
 DEFAULT_SESSION_DIR = Path.home() / ".guap-teacher-mcp"
 
+# Domains the portal actually receives cookies for. SSO cookies of
+# sso.guap.ru are never sent to pro.guap.ru and this code never talks to
+# SSO itself (a lost session means a new browser login).
+PORTAL_COOKIE_DOMAINS = ("pro.guap.ru", ".guap.ru")
+
 
 def session_path() -> Path:
     """Session cookie file location (overridable via GUAP_SESSION_PATH)."""
@@ -40,10 +45,42 @@ def load_cookie_string(path: Optional[Path] = None) -> Optional[str]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    cookies = [c for c in data.get("cookies", []) if "guap.ru" in (c.get("domain") or "")]
+    cookies = [
+        c for c in data.get("cookies", [])
+        if c.get("domain") in PORTAL_COOKIE_DOMAINS
+    ]
     if not cookies:
         return None
     return "; ".join(f"{c['name']}={c['value']}" for c in cookies)
+
+
+def save_session_cookies(save_path: Path, cookies: list[dict]) -> int:
+    """Store portal cookies in an owner-only JSON file.
+
+    Keeps only cookies whose domain is exactly in PORTAL_COOKIE_DOMAINS.
+    When nothing is kept, returns 0 without touching the filesystem: an
+    existing session file stays as is and no new file is created.
+    The parent directory is created with mode 0o700 and the file is written
+    through os.open with mode 0o600, so a freshly created file is readable
+    by its owner only; os.chmod afterwards tightens a pre-existing file
+    where the platform allows it. Returns the number of cookies kept.
+    """
+    kept = [c for c in cookies if c.get("domain") in PORTAL_COOKIE_DOMAINS]
+    if not kept:
+        return 0
+    save_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    payload = {
+        "saved_at": datetime.now(timezone.utc).isoformat(),
+        "cookies": kept,
+    }
+    fd = os.open(save_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(save_path, 0o600)
+    except OSError:
+        pass
+    return len(kept)
 
 
 def _probe_chromium_sync() -> bool:
@@ -141,24 +178,12 @@ async def authenticate_with_browser(
     except Exception as exc:
         return {"success": False, "error": f"Login did not complete: {exc}"}
 
-    guap_cookies = [c for c in cookies if "guap.ru" in (c.get("domain") or "")]
-    if not guap_cookies:
-        return {"success": False, "error": "No guap.ru cookies captured"}
+    kept_count = save_session_cookies(save_path, cookies)
+    if not kept_count:
+        return {"success": False, "error": "No portal cookies captured"}
 
-    save_path.parent.mkdir(parents=True, exist_ok=True)
-    save_path.write_text(
-        json.dumps(
-            {
-                "saved_at": datetime.now(timezone.utc).isoformat(),
-                "cookies": cookies,
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
     return {
         "success": True,
-        "cookie_count": len(guap_cookies),
+        "cookie_count": kept_count,
         "save_path": str(save_path),
     }
