@@ -42,6 +42,7 @@ HOSTS_ALLOWLIST = {
     "sso.guap.ru",       # the portal's SSO entry point
     "example.com",       # synthetic personal-call links
     "drive.google.com",  # generic external-file example (test_discover.py)
+    "evil.example",      # attack example (F03/F02 tests) that must be refused
 }
 
 # Invented profile ids in generic route-shape examples (route

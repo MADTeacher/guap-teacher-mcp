@@ -56,6 +56,59 @@ def default_download_dir() -> Path:
 
 FILENAME_IN_CD = re.compile(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)\"?", re.IGNORECASE)
 
+# Windows reserved device names (COM/LPT also with superscript digits).
+_RESERVED = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "CONIN$",
+        "CONOUT$",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+        *(f"COM{s}" for s in "\u00b9\u00b2\u00b3"),
+        *(f"LPT{s}" for s in "\u00b9\u00b2\u00b3"),
+    }
+)
+
+# Characters Windows forbids in file names, plus invisible bidi controls
+# that could disguise an extension or a trailing dot.
+_UNSAFE_NAME_CHARS = re.compile(r"[<>:\"|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]")
+
+
+def _safe_target(out_dir: Path, raw_name: str) -> Path:
+    """Resolve a response-provided file name to a plain file inside out_dir.
+
+    URL-decodes the name, strips any path and query parts, replaces the
+    characters Windows forbids (and bidi controls) with "_", neutralizes
+    reserved device names and verifies that the result cannot escape
+    out_dir (defense in depth behind the stripping above).
+    """
+    name = unquote(raw_name).split("?", 1)[0].replace("\\", "/").rsplit("/", 1)[-1]
+    name = _UNSAFE_NAME_CHARS.sub("_", name).strip(" .") or "download.bin"
+    if name.split(".")[0].strip().upper() in _RESERVED:
+        name = "_" + name
+    target = (out_dir / name).resolve()
+    if not target.is_relative_to(out_dir.resolve()):
+        raise ValueError(f"unsafe filename: {raw_name!r}")
+    return target
+
+
+def _save_download(out_dir: Path, response: Response, fallback_name: str) -> Path:
+    """Write a download response into out_dir under a safe file name.
+
+    The name comes from the Content-Disposition header (FILENAME_IN_CD) or
+    from fallback_name; it always resolves through _safe_target, so a name
+    suggested by a response can never move the file outside out_dir.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    match = FILENAME_IN_CD.search(response.headers.get("content-disposition", ""))
+    raw_name = match.group(1).strip('"') if match else fallback_name
+    target = _safe_target(out_dir, raw_name)
+    target.write_bytes(response.content)
+    return target
+
 
 def _get_client() -> GuapClient:
     cookie = load_cookie_string()
@@ -429,6 +482,10 @@ async def download_report(report_id: int, save_dir: Optional[str] = None) -> str
     заголовка Content-Disposition; по умолчанию сохраняется в
     <workspace>/.guap_mcp_tmp (переопределяется GUAP_DOWNLOAD_DIR) —
     файлы не покидают workspace.
+
+    Args:
+        save_dir: каталог для сохранения; None — <workspace>/.guap_mcp_tmp
+            (переопределяется GUAP_DOWNLOAD_DIR).
     """
     out_dir = Path(save_dir) if save_dir else default_download_dir()
     with _authed_client() as client:
@@ -437,18 +494,7 @@ async def download_report(report_id: int, save_dir: Optional[str] = None) -> str
         return _dump(
             {"error": f"HTTP {response.status_code}", "report_id": report_id}
         )
-
-    filename = None
-    content_disposition = response.headers.get("content-disposition", "")
-    match = FILENAME_IN_CD.search(content_disposition)
-    if match:
-        filename = unquote(match.group(1)).strip('"')
-    if not filename:
-        filename = f"report_{report_id}.bin"
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    target = out_dir / filename
-    target.write_bytes(response.content)
+    target = _save_download(out_dir, response, f"report_{report_id}.bin")
     return _dump(
         {
             "report_id": report_id,
@@ -1400,6 +1446,10 @@ async def download_url(url: str, save_dir: Optional[str] = None) -> str:
     list_materials). Имя файла — из Content-Disposition, сохранение в
     <workspace>/.guap_mcp_tmp (или save_dir; переопределяется
     GUAP_DOWNLOAD_DIR) — файлы не покидают workspace.
+
+    Args:
+        save_dir: каталог для сохранения; None — <workspace>/.guap_mcp_tmp
+            (переопределяется GUAP_DOWNLOAD_DIR).
     """
     if "pro.guap.ru" not in url and not url.startswith("/"):
         return _dump({"error": "разрешены только ссылки pro.guap.ru"})
@@ -1408,13 +1458,8 @@ async def download_url(url: str, save_dir: Optional[str] = None) -> str:
         response = client.get(url)
     if response.status_code != 200:
         return _dump({"error": f"HTTP {response.status_code}", "url": url})
-    match = FILENAME_IN_CD.search(response.headers.get("content-disposition", ""))
-    filename = unquote(match.group(1)).strip('"') if match else None
-    if not filename:
-        filename = url.rstrip("/").rsplit("/", 1)[-1] or "download.bin"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    target = out_dir / filename
-    target.write_bytes(response.content)
+    fallback = url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] or "download.bin"
+    target = _save_download(out_dir, response, fallback)
     return _dump(
         {
             "url": url,
