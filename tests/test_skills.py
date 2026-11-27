@@ -93,7 +93,9 @@ def test_personal_skills_root_env_override(monkeypatch, tmp_path):
 
 
 def test_personal_skills_root_expands_user(monkeypatch, tmp_path):
+    # expanduser() reads USERPROFILE on Windows and HOME on POSIX.
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("GUAP_SKILLS_DIR", str(Path("~") / "agents-mock"))
     assert personal_skills_root() == tmp_path / "agents-mock"
 
