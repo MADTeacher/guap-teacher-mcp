@@ -622,6 +622,7 @@ async def grade_report(
     return _dump(
         {
             "report_id": report_id,
+            "redirect": response.headers.get("location"),
             "submitted": {
                 "status": resolved["label"],
                 "mark": _display_mark(mark_point),
@@ -754,6 +755,7 @@ async def edit_task(
     return _dump(
         {
             "task_id": task_id,
+            "redirect": response.headers.get("location"),
             "submitted": {
                 "deadline": deadline_value,
                 "visible": visible,
@@ -783,6 +785,16 @@ async def create_material(
     материал скрыт от студентов (visible=False) и без почтового уведомления
     (notify=False) — безопасные значения для автоматической загрузки; портал
     в браузере ведёт себя иначе (уведомление включено по умолчанию).
+
+    Создание подтверждается по новому id: перед POST снимается
+    отфильтрованный список материалов (те же фильтры, что и при поиске
+    после отправки), созданной считается только строка с точным названием,
+    которой не было в снимке — поэтому отказ формы (Laravel отвечает тем же
+    302, что и успех) честно даёт created=false. Если материал с таким
+    названием уже существовал, в ответе same_name_before (сколько таких
+    строк было до отправки) и warning: возможный дубликат, проверьте
+    список. redirect — адрес Location ответа на POST (диагностика по
+    редиректу; приходит и при успехе).
 
     Args:
         name: название материала.
@@ -843,6 +855,21 @@ async def create_material(
         if notify:
             pairs.append(("isNeedNotification", "on"))
 
+        # Snapshot of the filtered list before the POST: a creation counts
+        # only when a same-named row carries an id absent from the snapshot.
+        # A Laravel validation error answers with the same 302 as success,
+        # and a same-named material may already exist (retry after a
+        # timeout), so the name alone proves nothing (F15).
+        snapshot = client.get(
+            "/inside/professor/materials",
+            params={"text": name, "perPage": 25, "semester": semester_value},
+        )
+        before_rows = pages.parse_materials(snapshot.text, filters=[]).get(
+            "materials", []
+        )
+        before_ids = {row["material_id"] for row in before_rows}
+        same_name_before = sum(1 for row in before_rows if row["name"] == name)
+
         files = {"file": (filename, payload or b"")} if payload is not None else None
         response = client.post_multipart(form["action"], pairs, files)
         if response.status_code not in (200, 302):
@@ -865,25 +892,31 @@ async def create_material(
             for row in pages.parse_materials(listing.text, filters=[]).get(
                 "materials", []
             )
-            if row["name"] == name
+            if row["name"] == name and row["material_id"] not in before_ids
         ]
 
-    return _dump(
-        {
-            "created": bool(found),
-            "material": found[0] if found else None,
-            "http_status": response.status_code,
-            "submitted": {
-                "name": name,
-                "subject": subject,
-                "groups": groups,
-                "semester": semester_value,
-                "visible": visible,
-                "notify": notify,
-                "source": filename or url,
-            },
-        }
-    )
+    result = {
+        "created": bool(found),
+        "same_name_before": same_name_before,
+        "material": found[0] if found else None,
+        "redirect": response.headers.get("location"),
+        "http_status": response.status_code,
+        "submitted": {
+            "name": name,
+            "subject": subject,
+            "groups": groups,
+            "semester": semester_value,
+            "visible": visible,
+            "notify": notify,
+            "source": filename or url,
+        },
+    }
+    if same_name_before:
+        result["warning"] = (
+            "Материал с таким названием уже существовал до отправки — "
+            "возможный дубликат; проверьте список материалов."
+        )
+    return _dump(result)
 
 
 @mcp.tool(annotations=WRITE)
@@ -1008,8 +1041,16 @@ async def create_notice(
     формы по умолчанию, затем POST /inside/professor/notice/ (multipart):
     дисциплины идут как idepc[], группы как grid[], тип — select формы
     (info/danger/warning/succes), окно показа — startDatetime/endDatetime
-    (datetime-local). Создание подтверждается поиском объявления по точному
-    заголовку в списке (/inside/professor/notice/new, фильтр text).
+    (datetime-local). Создание подтверждается по новому id: перед POST
+    снимается список (/inside/professor/notice/new, фильтр text — те же
+    фильтры, что и при поиске после отправки), созданной считается только
+    строка с точным заголовком, которой не было в снимке — поэтому отказ
+    формы (Laravel отвечает тем же 302, что и успех) честно даёт
+    created=false. Если объявление с таким заголовком уже существовало,
+    в ответе same_name_before (сколько таких строк было до отправки) и
+    warning: возможный дубликат, проверьте список. redirect — адрес
+    Location ответа на POST (диагностика по редиректу; приходит и при
+    успехе).
 
     Args:
         title: заголовок объявления.
@@ -1121,6 +1162,21 @@ async def create_notice(
         for group_id in groups:
             pairs.append(("grid[]", str(group_id)))
 
+        # Snapshot of the filtered list before the POST: a creation counts
+        # only when a same-titled row carries an id absent from the
+        # snapshot. A Laravel validation error answers with the same 302 as
+        # success, and a same-titled notice may already exist (retry after
+        # a timeout), so the title alone proves nothing (F15).
+        snapshot = client.get(
+            "/inside/professor/notice/new",
+            params={"text": title, "semester": semester_value},
+        )
+        before_rows = pages.parse_notices(snapshot.text, filters=[]).get(
+            "notices", []
+        )
+        before_ids = {row["notice_id"] for row in before_rows}
+        same_name_before = sum(1 for row in before_rows if row["title"] == title)
+
         files = {"upload": (filename, payload or b"")} if payload is not None else None
         response = client.post_multipart(form["action"], pairs, files)
         if response.status_code not in (200, 302):
@@ -1143,27 +1199,33 @@ async def create_notice(
             for row in pages.parse_notices(listing.text, filters=[]).get(
                 "notices", []
             )
-            if row["title"] == title
+            if row["title"] == title and row["notice_id"] not in before_ids
         ]
 
-    return _dump(
-        {
-            "created": bool(found),
-            "notice": found[0] if found else None,
-            "http_status": response.status_code,
-            "submitted": {
-                "title": title,
-                "descr": descr,
-                "subjects": subjects,
-                "groups": groups,
-                "type": resolved_type,
-                "start": start_value,
-                "end": end_value,
-                "semester": semester_value,
-                "file": filename,
-            },
-        }
-    )
+    result = {
+        "created": bool(found),
+        "same_name_before": same_name_before,
+        "notice": found[0] if found else None,
+        "redirect": response.headers.get("location"),
+        "http_status": response.status_code,
+        "submitted": {
+            "title": title,
+            "descr": descr,
+            "subjects": subjects,
+            "groups": groups,
+            "type": resolved_type,
+            "start": start_value,
+            "end": end_value,
+            "semester": semester_value,
+            "file": filename,
+        },
+    }
+    if same_name_before:
+        result["warning"] = (
+            "Объявление с таким заголовком уже существовало до отправки — "
+            "возможный дубликат; проверьте список объявлений."
+        )
+    return _dump(result)
 
 
 @mcp.tool(annotations=READ)
