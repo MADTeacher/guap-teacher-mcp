@@ -265,9 +265,10 @@ authenticate»), недоступный портал, отказ read-only-гр�
    допишите чек-лист: скрытый текст (`w:vanish`, белый цвет, кегль меньше
    2 pt) в DOCX, невидимые слои и подписи в PDF, подозрительные метаданные,
    инъекции в имени файла.
-2. **Правка сервера в своём клоне.** В `src/guap_teacher_mcp/server.py`
-   найдите `download_report` и `download_url`: после
-   `target.write_bytes(...)` вызовите скан и допишите флаги через
+2. **Правка сервера в своём клоне.** В `src/guap_teacher_mcp/tools_read.py`
+   найдите `download_report` и `download_url` (на диск пишет общая
+   `common._save_download`, строка `target.write_bytes(...)`): после неё
+   вызовите скан и допишите флаги через
    `guard.append_alerts` (журнал и dedup готовы). Для PDF добавьте
    `uv add pypdf`; DOCX разбирается штатными `zipfile` и XML.
 

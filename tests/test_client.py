@@ -145,6 +145,31 @@ def test_authenticated_get_raises_on_login_like_response() -> None:
     assert "SSO login form" in str(excinfo.value)
 
 
+def test_authenticated_get_returns_healthy_200_as_is() -> None:
+    # A healthy page passes the verdict untouched: the response itself is
+    # handed back for parsing.
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/inside/profile"
+        return httpx.Response(200, text="<html><body>Профиль</body></html>")
+
+    with make_client(handler) as client:
+        response = client.authenticated_get("/inside/profile")
+    assert response.status_code == 200
+    assert "Профиль" in response.text
+
+
+def test_authenticated_get_returns_in_portal_redirect_as_is() -> None:
+    # A redirect inside the cabinet is data, not session loss: it comes
+    # back as is (and is not followed — follow_redirects is off).
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"location": "/inside/professor/tasks"})
+
+    with make_client(handler) as client:
+        response = client.authenticated_get("/inside/profile")
+    assert response.status_code == 302
+    assert response.headers["location"] == "/inside/professor/tasks"
+
+
 def test_check_session_500() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, text="boom")

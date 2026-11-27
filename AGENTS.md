@@ -161,5 +161,5 @@ uv run pytest
 файл сессии тесты не видят никогда, — тест, которому нужно то или другое,
 написан неправильно.
 
-Перед коммитом: тесты зелёные, `uv run python -c "import guap_teacher_mcp.server"`
+Перед коммитом: тесты зелёные, `uv run ruff check .` чист, `uv run python -c "import guap_teacher_mcp.server"`
 проходит без ошибок.

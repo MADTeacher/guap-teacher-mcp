@@ -904,6 +904,58 @@ async def test_create_notice_validates_datetimes_before_any_request(call, portal
 
 
 @pytest.mark.asyncio
+async def test_create_notice_rejects_unreadable_file_before_any_request(
+    call, portal, tmp_path
+) -> None:
+    # An attachment the helper cannot read stops the tool with the upload
+    # error answer; nothing is requested, nothing is posted.
+    absent = tmp_path / "absent.pdf"
+    result = await call(
+        "create_notice",
+        title="Тестовое объявление",
+        descr="",
+        subjects=["900001"],
+        groups=["900002"],
+        semester="28",
+        file_path=str(absent),
+    )
+    assert result == {"error": f"файл не найден: {absent}"}
+    assert portal.calls == []
+
+
+@pytest.mark.asyncio
+async def test_create_notice_uploads_attachment_as_multipart(
+    call, portal, tmp_path
+) -> None:
+    title = "Тестовое объявление"
+    source = tmp_path / "prilozhenie_900001.pdf"
+    payload = b"%PDF-1.4 test attachment"
+    source.write_bytes(payload)
+    portal.routes["/inside/professor/notice/create/28"] = httpx.Response(
+        200, text=fx.NOTICE_CREATE_HTML
+    )
+    portal.routes[NOTICE_POST_ACTION] = httpx.Response(302)
+    portal.routes["/inside/professor/notice/new"] = _listing_changes_after_post(
+        EMPTY_NOTICES_LISTING,
+        _notices_listing(title, notice_id=900003, semester="28"),
+    )
+    result = await call(
+        "create_notice",
+        title=title,
+        descr="",
+        subjects=["900001"],
+        groups=["900002"],
+        semester="28",
+        file_path=str(source),
+    )
+    post = portal.calls[-2]
+    assert post["files"] == {"upload": ("prilozhenie_900001.pdf", payload)}
+    assert result["created"] is True
+    assert result["notice"]["notice_id"] == 900003
+    assert result["submitted"]["file"] == "prilozhenie_900001.pdf"
+
+
+@pytest.mark.asyncio
 async def test_create_notice_form_and_post_errors(call, portal) -> None:
     # Unknown type: nothing posted, the form's options are listed back.
     portal.routes["/inside/professor/notice/create/28"] = httpx.Response(
