@@ -12,10 +12,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 
-from guap_teacher_mcp import distribute, guard, skills
+from guap_teacher_mcp import distribute, guard, paths, skills
 
 # Publication URL: the repository lives at github.com/MADTeacher/guap-teacher-mcp.
 PACKAGE_SOURCE = "git+https://github.com/MADTeacher/guap-teacher-mcp"
@@ -110,12 +109,11 @@ def _cmd_skills_diff(args: argparse.Namespace) -> int:
 
 
 def _download_dir(value: str | None) -> Path:
-    # Same rule as server.default_download_dir, repeated here so that
-    # `skills diff`/`alerts` do not import the heavy MCP server module.
+    # The env/cwd rule lives in the light paths module (no heavy server
+    # imports); the explicit --dir flag wins over it.
     if value:
         return Path(value)
-    env = os.environ.get("GUAP_DOWNLOAD_DIR")
-    return Path(env) if env else Path.cwd() / ".guap_mcp_tmp"
+    return paths.default_download_dir()
 
 
 def _cmd_alerts(args: argparse.Namespace) -> int:
