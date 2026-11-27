@@ -563,8 +563,8 @@ async def download_report(report_id: int, save_dir: Optional[str] = None) -> str
 async def grade_report(
     report_id: int,
     mark: Optional[int] = None,
-    status: str = "принят",
-    comment: str = "",
+    status: Optional[str] = None,
+    comment: Optional[str] = None,
 ) -> str:
     """Проверить отчёт студента: поставить балл, статус и комментарий.
 
@@ -572,23 +572,28 @@ async def grade_report(
     запросу владельца репозитория). Сначала GET
     /inside/professor/reports/{id}/edit — берёт свежий CSRF-токен и текущие
     поля формы, затем отправляется PATCH (POST с _method=PATCH) на
-    /inside/professor/reports/{id}: обновляются status, markPoint и
-    profComment. После отправки страница перечитывается, и в ответе
-    возвращается фактическое новое состояние отчёта.
+    /inside/professor/reports/{id}: форма отправляется целиком, обновляются
+    только переданные параметры (status, markPoint, profComment). После
+    отправки страница перечитывается, и в ответе возвращается фактическое
+    новое состояние отчёта; submitted.status/submitted.comment показывают,
+    что именно отправлено (новое значение или текущее из формы).
 
-    Два режима по баллу: mark задан — ставится новый балл; mark=None
-    (по умолчанию) — текущий балл отчёта отправляется как есть, меняются
-    только статус/комментарий (в ответе mark_kept=true, mark — текущий
-    балл из формы).
+    Вызов без mark/status/comment — ошибка («укажите хотя бы один
+    параметр»), ничего на портал не отправляется.
 
     Args:
         report_id: id отчёта (из list_reports).
         mark: балл (markPoint), целое от 0 до максимума задания;
-            None — оставить текущий балл отчёта без изменений.
+            None — не менять (отправляется текущий балл из формы,
+            в ответе mark_kept=true).
         status: новый статус — числовое значение или подпись из выпадающего
-            списка (например 'принят'); при ошибке возвращаются варианты.
-        comment: комментарий преподавателя (profComment), может быть пустым.
+            списка (например 'принят'); None — не менять (отправляется
+            текущий статус из формы); при ошибке возвращаются варианты.
+        comment: комментарий преподавателя (profComment); None — не менять
+            (отправляется текущий комментарий из формы); '' — очистить.
     """
+    if mark is None and status is None and comment is None:
+        return _dump({"error": "укажите хотя бы один параметр: mark/status/comment"})
     if mark is not None and mark < 0:
         return _dump({"error": "mark должен быть целым неотрицательным числом"})
 
@@ -604,23 +609,39 @@ async def grade_report(
                 {"error": "форма проверки отчёта не найдена", "report_id": report_id}
             )
 
-        resolved = pages.resolve_report_status(status, form["status_options"] or None)
-        if resolved is None:
-            return _dump(
-                {
-                    "error": f"статус '{status}' не найден",
-                    "status_options": form["status_options"] or pages.KNOWN_REPORT_STATUSES,
-                }
+        if status is not None:
+            resolved = pages.resolve_report_status(
+                status, form["status_options"] or None
             )
+            if resolved is None:
+                return _dump(
+                    {
+                        "error": f"статус '{status}' не найден",
+                        "status_options": form["status_options"]
+                        or pages.KNOWN_REPORT_STATUSES,
+                    }
+                )
+            status_sent = resolved["label"]
+            status_value: object = resolved["value"]
+        else:
+            # status=None: the form's current status is re-sent as is (the
+            # whole form is submitted anyway).
+            status_value = form["fields"].get("status", "")
+            labels = {o["value"]: o["label"] for o in form["status_options"]}
+            status_sent = labels.get(str(status_value), status_value)
 
         mark_point, mark_kept = pages.resolve_report_mark(
             mark, form["fields"].get("markPoint")
         )
+        # None parameters keep the form's current values (dict(form["fields"])
+        # already carries them); only the given ones are overlaid.
         data = dict(form["fields"])
-        data["status"] = resolved["value"]
+        data["status"] = status_value
         if mark_point is not None:
             data["markPoint"] = mark_point
-        data["profComment"] = comment
+        if comment is not None:
+            data["profComment"] = comment
+        comment_sent = form["fields"].get("profComment", "") if comment is None else comment
         response = client.post_form(f"/inside/professor/reports/{report_id}", data)
         if response.status_code not in (200, 302):
             return _dump(
@@ -645,10 +666,10 @@ async def grade_report(
         {
             "report_id": report_id,
             "submitted": {
-                "status": resolved["label"],
+                "status": status_sent,
                 "mark": _display_mark(mark_point),
                 "mark_kept": mark_kept,
-                "comment": comment,
+                "comment": comment_sent,
             },
             "after": {
                 "status": check_label or after["fields"].get("status"),
