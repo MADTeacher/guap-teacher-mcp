@@ -355,6 +355,11 @@ async def test_create_material_url_source_keeps_safe_defaults(call, portal) -> N
         ("POST", MATERIALS_POST_ACTION),
         ("GET", "/inside/professor/materials"),
     ]
+    # The create form lives on a state-changing route: fetched explicitly
+    # with readonly=False (the read-only boundary would refuse it), while
+    # the confirmation listing stays read-only.
+    assert portal.calls[0]["readonly"] is False
+    assert portal.calls[2]["readonly"] is True
     post = portal.calls[1]
     sent = dict(post["data"])
     assert sent["token"] == "csrf-2"  # CSRF token from the create form
@@ -551,6 +556,10 @@ async def test_edit_material_resolves_semester_from_create_page(call, portal) ->
         MATERIAL_POST_ACTION,
         MATERIAL_EDIT_PATH,
     ]
+    # The create form page is fetched with readonly=False; the edit pages
+    # (/edit) are not state-changing and stay read-only.
+    assert portal.calls[0]["readonly"] is False
+    assert portal.calls[1]["readonly"] is True
     assert result["submitted"] == {"visible": True, "semester": "28"}
 
 
@@ -620,6 +629,10 @@ async def test_create_notice_happy_path_posts_form_fields(call, portal) -> None:
         ("POST", NOTICE_POST_ACTION),
         ("GET", "/inside/professor/notice/new"),
     ]
+    # The create form is fetched with readonly=False; the confirmation
+    # listing (/notice/new) stays read-only.
+    assert portal.calls[0]["readonly"] is False
+    assert portal.calls[2]["readonly"] is True
     post = portal.calls[1]
     sent = dict(post["data"])
     assert sent["token"] == "csrf-4"  # CSRF token from the create form
@@ -690,6 +703,11 @@ async def test_create_notice_falls_back_to_default_semester_and_first_type(
         ("POST", NOTICE_POST_ACTION),
         ("GET", "/inside/professor/notice/new"),  # confirmation (with params)
     ]
+    # Both create-form fetches use readonly=False; the lookups stay read-only.
+    assert portal.calls[0]["readonly"] is False
+    assert portal.calls[1]["readonly"] is True
+    assert portal.calls[2]["readonly"] is False
+    assert portal.calls[4]["readonly"] is True
     assert portal.calls[-1]["params"] == {"text": title, "semester": "28"}
     # notice_type=None mirrors the browser: the first <option> is submitted.
     assert dict(portal.calls[3]["data"])["type"] == "info"

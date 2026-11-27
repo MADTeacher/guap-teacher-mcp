@@ -260,17 +260,21 @@ async def discover_teacher_routes(
 ) -> str:
     """Снять карту маршрутов преподавателя на pro.guap.ru.
 
-    Загружает /inside/profile, собирает все найденные на нём ссылки /inside/*
-    и пробует каждую (аккуратно, с паузами). Для каждого маршрута: путь с
-    числовыми id в виде {id}, HTTP-статус (200 = реальная страница для вашей
-    учётки, 302 = редирект на логин, 404 = не маршрут), заголовок страницы и
-    где ссылка была найдена. Это основа для будущих инструментов
-    (задания/отчёты студентов/оценки).
+    Загружает /inside/profile и собирает все найденные на нём ссылки
+    /inside/*; без crawl только стартовые страницы запрашиваются, а их
+    ссылки перечисляются со status=0 (видены, но не запрашивались). С
+    crawl=True найденные ссылки тоже запрашиваются (в ширину, аккуратно,
+    с паузами). Ссылки-действия (/remove, /copy, /create и т.п.)
+    перечисляются, но никогда не запрашиваются. Для каждого маршрута:
+    путь с числовыми id в виде {id}, HTTP-статус (200 = реальная страница
+    для вашей учётки, 302 = редирект на логин, 404 = не маршрут),
+    заголовок страницы и где ссылка была найдена.
 
     Args:
         max_requests: максимум GET-запросов за вызов (по умолчанию 40).
-        crawl: если true — обходить в ширину и парсить также успешно
-            загруженные страницы (медленнее, но полнее).
+        crawl: если true — обходить в ширину: запрашивать также
+            безвредные найденные ссылки и парсить загруженные страницы
+            (медленнее, но полнее).
     """
     with _get_client() as client:
         valid, status = client.check_session()
@@ -297,8 +301,13 @@ async def get_page(path: str, excerpt_chars: int = MAX_PAGE_EXCERPT) -> str:
     """
     if not path.startswith("/inside"):
         return _dump({"error": "разрешены только пути, начинающиеся с /inside"})
-    with _get_client() as client:
-        response = client.get(path)
+    try:
+        with _get_client() as client:
+            response = client.get(path)
+    except PermissionError:
+        # The read-only boundary refused an action route (/remove, /copy,
+        # /create, ...); nothing was requested.
+        return _dump({"error": f"путь запрещён: {path}"})
 
     result = {
         "path": path,
@@ -800,7 +809,11 @@ async def create_material(
         payload = source.read_bytes()
 
     with _authed_client() as client:
-        create_page = client.get("/inside/professor/materials/create")
+        # The create route is state-changing (/create): fetched explicitly
+        # with readonly=False — the only way past the read-only boundary.
+        create_page = client.get(
+            "/inside/professor/materials/create", readonly=False
+        )
         form = (
             pages.parse_form_fields(create_page.text, pages.MATERIALS_STORE_ACTION_RE)
             if create_page.status_code == 200
@@ -902,7 +915,11 @@ async def edit_material(
     with _authed_client() as client:
         semester_value = semester
         if semester_value is None:
-            create_page = client.get("/inside/professor/materials/create")
+            # Create route is state-changing: form page fetched past the
+            # read-only boundary (write tool, only for the semester lookup).
+            create_page = client.get(
+                "/inside/professor/materials/create", readonly=False
+            )
             semester_value = pages.selected_value(create_page.text, "semesters")
         if not semester_value:
             return _dump(
@@ -1037,10 +1054,13 @@ async def create_notice(
         payload = source.read_bytes()
 
     with _authed_client() as client:
+        # The create route is state-changing (/create): fetched explicitly
+        # with readonly=False — the only way past the read-only boundary.
         create_page = client.get(
             f"/inside/professor/notice/create/{semester}"
             if semester
-            else "/inside/professor/notice/create"
+            else "/inside/professor/notice/create",
+            readonly=False,
         )
         form = _notice_form(create_page)
         if not form and not semester:
@@ -1053,7 +1073,8 @@ async def create_notice(
             )
             if default_semester:
                 create_page = client.get(
-                    f"/inside/professor/notice/create/{default_semester}"
+                    f"/inside/professor/notice/create/{default_semester}",
+                    readonly=False,
                 )
                 form = _notice_form(create_page)
         if not form:
@@ -1450,6 +1471,10 @@ async def get_notice(notice_id: int, semester: str) -> str:
         notice_id: id объявления (list_notices).
         semester: id семестра (filter_options list_notices, например '28').
     """
+    if not str(semester).isdigit():
+        # The semester goes straight into the path: digits only, before any
+        # request is built (read-only tool, F04).
+        return _dump({"error": "semester должен быть числом (id семестра)"})
     path = f"/inside/professor/notice/{notice_id}/{semester}"
     with _authed_client() as client:
         response = client.get(path)
@@ -1551,6 +1576,13 @@ async def get_schedule(
             преподавателей (список групп огромен и режет ответы MCP),
             [] — совсем без filter_options.
     """
+    if date_iso is not None:
+        try:
+            date.fromisoformat(date_iso)
+        except ValueError:
+            # date_iso goes straight into the path: only ГГГГ-ММ-ДД is
+            # accepted, before any request is built (read-only tool, F04).
+            return _dump({"error": "date_iso должен быть датой в виде ГГГГ-ММ-ДД"})
     if view == "day":
         day = date_iso or date.today().isoformat()
         path = f"/inside/students/classes/schedule/day/{day}"

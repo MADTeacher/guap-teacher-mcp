@@ -9,7 +9,9 @@ parsing the login page.
 
 from __future__ import annotations
 
+import re
 from typing import Optional
+from urllib.parse import unquote
 
 import httpx
 
@@ -19,6 +21,33 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
+
+# Portal actions are plain links (/remove, /copy, /create), not forms, so a
+# GET on them can change data. One regex, checked for every read-only get:
+# the list is deliberately wider than the verbs seen on the portal (ruling
+# on F04: fail closed).
+_STATE_CHANGING = re.compile(
+    r"/(remove|copy|create|transfer|delete|destroy|store|logout|update)(/|$)",
+    re.IGNORECASE,
+)
+
+
+def _normalized_path(path: str) -> str:
+    """Percent-decoded path of `path` (httpx.URL keeps absolute URLs intact)."""
+    return unquote(httpx.URL(path).path)
+
+
+def is_state_changing(path: str) -> bool:
+    """True when a GET on `path` could change portal state.
+
+    Pure function: the path is percent-decoded and normalized
+    (httpx.URL(path).path, so absolute portal URLs and query strings are
+    fine) before checking for a ``..`` segment or an action verb segment.
+    """
+    normalized = _normalized_path(path)
+    if ".." in normalized.split("/"):
+        return True
+    return bool(_STATE_CHANGING.search(normalized))
 
 
 class NotAuthenticatedError(RuntimeError):
@@ -65,9 +94,22 @@ class GuapClient:
         self.close()
 
     def get(
-        self, path: str, params: Optional[dict[str, str | int]] = None
+        self,
+        path: str,
+        params: Optional[dict[str, str | int]] = None,
+        *,
+        readonly: bool = True,
     ) -> httpx.Response:
-        """GET an /inside/* page. Redirects are NOT followed."""
+        """GET an /inside/* page. Redirects are NOT followed.
+
+        The read-only boundary (F04): with the default `readonly=True`,
+        state-changing routes (action verbs such as /remove, /copy, /create
+        or a ``..`` segment — see `is_state_changing`) raise PermissionError
+        before any request is sent. Write tools that must fetch a form page
+        pass `readonly=False` explicitly.
+        """
+        if readonly and is_state_changing(path):
+            raise PermissionError(f"read-only client refuses {_normalized_path(path)}")
         response = self._client.get(path, params=params)
         return response
 

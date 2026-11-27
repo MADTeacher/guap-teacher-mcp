@@ -10,8 +10,9 @@ from __future__ import annotations
 from typing import Callable
 
 import httpx
+import pytest
 
-from guap_teacher_mcp.client import GuapClient
+from guap_teacher_mcp.client import GuapClient, is_state_changing
 
 COOKIE = "PHPSESSID=offline-test"
 
@@ -128,3 +129,74 @@ def test_cookie_is_sent_only_to_portal_host() -> None:
     request = built_request("https://pro.guap.ru/inside/profile")
     assert request.headers["cookie"] == "PHPSESSID=SECRET"
     client.close()
+
+
+# --- read-only boundary (F04) ------------------------------------------------
+
+# Portal actions are plain links (/remove, /copy, /create): a read-only GET
+# on them must be refused before any request is sent.
+REFUSED_PATHS = [
+    "/inside/professor/materials/900003/remove",
+    "/inside/professor/materials/28/900003/copy",
+    "/inside/professor/reports/900001/900002/create",
+    "/inside/professor/tasks/900001/remove",
+    "/inside/professor/notice/1/../../tasks/1/remove",  # httpx normalizes to a remove
+    "/inside/professor/tasks/1/%2e%2e/2/remove",  # percent-encoded traversal
+    "/inside/logout",
+    "/inside/professor/materials/store",
+    "/inside/professor/tasks/1/update",
+]
+
+ALLOWED_PATHS = [
+    "/inside/profile",
+    "/inside/professor/reports",
+    "/inside/professor/tasks/900001/show",
+    "/inside/professor/tasks/28/900001/edit",
+    "/inside/professor/reports/900001/edit",
+    "/inside/professor/reports/900001/download",
+    "/inside/professor/materials/28/900003/edit",
+    "/inside/professor/materials",
+    "/inside/students/classes/schedule/day/2026-11-27",
+    "/inside/professor/notice/5/28",
+    "/inside/groups/7434/info",
+]
+
+
+def test_readonly_client_refuses_state_changing_routes() -> None:
+    # The pure function, including obfuscations the plain paths do not show:
+    # a foreign-case segment and a percent-encoded verb.
+    assert is_state_changing("/inside/professor/tasks/1/Remove")
+    assert is_state_changing("/inside/professor/tasks/1/%72emove")
+    for path in ALLOWED_PATHS:
+        assert not is_state_changing(path), path
+
+    hits: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits.append(request.url.path)
+        return httpx.Response(200, text="ok")
+
+    with make_client(handler) as client:
+        for path in REFUSED_PATHS:
+            with pytest.raises(PermissionError) as excinfo:
+                client.get(path)
+            assert "read-only client refuses" in str(excinfo.value)
+    assert hits == []  # refused without a request
+
+
+def test_client_get_readonly_false_allows_form_routes() -> None:
+    hits: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits.append(request.url.path)
+        return httpx.Response(200, text="ok")
+
+    form_paths = [
+        "/inside/professor/materials/create",
+        "/inside/professor/notice/create/28",
+    ]
+    with make_client(handler) as client:
+        for path in form_paths:
+            response = client.get(path, readonly=False)
+            assert response.status_code == 200
+    assert hits == form_paths

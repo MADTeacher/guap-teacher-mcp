@@ -2,7 +2,7 @@
 
 The teacher-facing routes are not documented anywhere public, so this module
 walks the authenticated cabinet, collects every /inside/* link it can see and
-probes them (politely, with a delay) to build a route map:
+probes the safe ones (politely, with a delay) to build a route map:
 
     pattern  ->  path with numeric ids replaced by {id}
     status   ->  HTTP status (200 = real page for this account,
@@ -11,8 +11,8 @@ probes them (politely, with a delay) to build a route map:
     title    ->  page title (h3.page__title or <title>)
     found_on ->  page where the link was first seen ("" for start pages)
 
-The map is the foundation for later teacher tools: task lists, student
-report download, grading. Keep it read-only.
+Action links (/remove, /copy, /create and the like) are listed with
+status=0 but never requested. Keep it read-only.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from typing import Optional
 
 from bs4 import BeautifulSoup
 
-from .client import GuapClient
+from .client import GuapClient, is_state_changing
 
 NUMERIC_SEGMENT = re.compile(r"/\d+(?=[/?#]|$)")
 
@@ -109,12 +109,14 @@ def discover_routes(
 ) -> dict:
     """Walk the cabinet and build a route map.
 
-    Always: fetch the start pages, probe every /inside/* link found there.
-    With crawl=True also parse each successfully probed page for more links
-    (breadth-first). Total GET requests are bounded by max_requests.
+    Always: fetch the start pages and list every /inside/* link found there
+    with status=0 (seen, not requested). With crawl=True the found links are
+    also fetched (breadth-first) and parsed for more links. Action links
+    (/remove, /copy, /create and the like — see client.is_state_changing)
+    are listed but never requested. Total GET requests are bounded by
+    max_requests.
     """
     routes: dict[str, RouteInfo] = {}
-    start_set = set(start_paths)
     # (path, extract_links) pairs: only start pages are parsed for links
     # unless crawl=True.
     queue: deque[tuple[str, bool]] = deque(
@@ -146,7 +148,11 @@ def discover_routes(
                 if want_links:
                     for link in sorted(extract_inside_links(response.text)):
                         _register_seen(routes, normalize_pattern(link), path)
-                        if crawl and link not in queued:
+                        if (
+                            crawl
+                            and link not in queued
+                            and not is_state_changing(link)
+                        ):
                             queued.add(link)
                             queue.append((link, crawl))
 
@@ -158,5 +164,6 @@ def discover_routes(
         "requests_done": requests_done,
         "routes": [asdict(r) for r in ordered],
         "hint": "status=0 means the link was seen but not probed yet; "
-        "raise max_requests or set crawl=True to probe everything",
+        "raise max_requests or set crawl=True to probe everything; "
+        "action links such as /remove, /copy, /create are never requested",
     }
