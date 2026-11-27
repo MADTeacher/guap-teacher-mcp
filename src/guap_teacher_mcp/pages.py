@@ -85,6 +85,7 @@ NOTICE_STORE_ACTION_RE = re.compile(r"^/inside/professor/notice/?$")
 PROFILE_LINK_RE = re.compile(r"^/inside/profile/(\d+)$")
 NOTICE_VIEW_RE = re.compile(r"^/inside/professor/notice/(\d+)/(\d+)$")
 NOTICE_ACTION_RE = re.compile(r"^/inside/professor/notice/(\d+)/(\d+)/(edit|copy|remove)$")
+GROUP_INFO_RE = re.compile(r"^/inside/groups/(\d+)/info$")
 
 MARK_OF_RE = re.compile(r"(\d+)\s+из\s+(\d+)")
 MARK_IN_PARENS_RE = re.compile(r"\((\d+)\)")
@@ -210,6 +211,36 @@ def _columns(
     return None, [h for h in expected if h not in got]
 
 
+def _path_of(href: str) -> str:
+    """Href with the query string dropped (fragments kept as-is)."""
+    return href.split("?", 1)[0]
+
+
+def _link_id(link, pattern: re.Pattern[str]) -> Optional[int]:
+    """Int id `pattern` extracts from the anchor's href (query dropped), or None."""
+    if link is None:
+        return None
+    match = pattern.match(_path_of(link.get("href", "")))
+    return int(match.group(1)) if match else None
+
+
+def _split_status(text: str) -> tuple[str, Optional[int], Optional[int]]:
+    """Split a status cell into (status, mark, max_mark).
+
+    The portal carries marks two ways: «принят 8 из 10» on task cards
+    (status text kept verbatim) and «принят (5)» on grade sheets (the
+    mark is stripped from the text). «принят (30 баллов)» has no
+    parseable mark, so the text is returned as-is with (None, None).
+    """
+    pair = MARK_OF_RE.search(text)
+    if pair:
+        return text, int(pair.group(1)), int(pair.group(2))
+    single = MARK_IN_PARENS_RE.search(text)
+    if single:
+        return MARK_IN_PARENS_RE.sub("", text).strip(), int(single.group(1)), None
+    return text, None, None
+
+
 def parse_filter_options(
     html: str, only: Optional[list[str]] = None
 ) -> dict[str, list[dict[str, str]]]:
@@ -289,11 +320,7 @@ def parse_reports(html: str, filters: Optional[list[str]] = None) -> dict:
                 {
                     "report_id": report_id,
                     "student": _cell_text(cells[columns["Студент"]]),
-                    "student_id": (
-                        int(PROFILE_LINK_RE.match(student_link["href"]).group(1))
-                        if student_link
-                        else None
-                    ),
+                    "student_id": _link_id(student_link, PROFILE_LINK_RE),
                     "group": _cell_text(cells[columns["Группа"]]),
                     "task": _cell_text(cells[columns["Задание"]]),
                     "task_url": task_link["href"] if task_link else None,
@@ -332,6 +359,18 @@ KNOWN_REPORT_STATUSES: list[dict[str, str]] = [
 ]
 
 
+def _resolve_option(
+    value: str,
+    options: Optional[list[dict[str, str]]],
+    known: list[dict[str, str]],
+) -> Optional[dict[str, str]]:
+    """First option matching `value` as its value or label (case-insensitive)."""
+    for option in options if options else known:
+        if value == option["value"] or value.lower() == option["label"].lower():
+            return option
+    return None
+
+
 def resolve_report_status(
     status: str, options: Optional[list[dict[str, str]]] = None
 ) -> Optional[dict[str, str]]:
@@ -340,10 +379,7 @@ def resolve_report_status(
     `options` defaults to KNOWN_REPORT_STATUSES; pass the parsed form's
     status_options to prefer the page's own list when it has one.
     """
-    for option in options if options else KNOWN_REPORT_STATUSES:
-        if status == option["value"] or status.lower() == option["label"].lower():
-            return option
-    return None
+    return _resolve_option(status, options, KNOWN_REPORT_STATUSES)
 
 
 def resolve_report_mark(
@@ -382,13 +418,7 @@ def resolve_notice_type(
     `options` defaults to KNOWN_NOTICE_TYPES; pass the parsed form's
     selects["type"]["options"] to prefer the page's own list.
     """
-    for option in options if options else KNOWN_NOTICE_TYPES:
-        if (
-            notice_type == option["value"]
-            or notice_type.lower() == option["label"].lower()
-        ):
-            return option
-    return None
+    return _resolve_option(notice_type, options, KNOWN_NOTICE_TYPES)
 
 
 def parse_report_review_form(html: str, report_id: Optional[int] = None) -> dict:
@@ -485,11 +515,7 @@ def parse_tasks(html: str, filters: Optional[list[str]] = None) -> dict:
                     "task_id": task_id,
                     "order": _cell_text(cells[columns["№ в сем"]]),
                     "subject": _cell_text(cells[columns["Дисциплина"]]),
-                    "subject_id": (
-                        int(SUBJECT_LINK_RE.match(subject_link["href"]).group(1))
-                        if subject_link
-                        else None
-                    ),
+                    "subject_id": _link_id(subject_link, SUBJECT_LINK_RE),
                     "name": _cell_text(cells[columns["Название"]]),
                     "task_url": name_link["href"] if name_link else None,
                     "type": _cell_text(cells[columns["Тип"]]),
@@ -541,7 +567,7 @@ def parse_materials(html: str, filters: Optional[list[str]] = None) -> dict:
             material_id: Optional[int] = None
             edit_url: Optional[str] = None
             for a in cells[columns["Действия"]].find_all("a", href=True):
-                edit_match = MATERIAL_EDIT_RE.match(a["href"].split("?", 1)[0])
+                edit_match = MATERIAL_EDIT_RE.match(_path_of(a["href"]))
                 if edit_match:
                     material_id = int(edit_match.group(2))
                     edit_url = a["href"]
@@ -556,11 +582,7 @@ def parse_materials(html: str, filters: Optional[list[str]] = None) -> dict:
                     "file_text": _cell_text(cells[columns["Файл/Ссылка"]]),
                     "file_url": file_link["href"] if file_link else None,
                     "subject": _cell_text(cells[columns["Дисциплина"]]),
-                    "subject_id": (
-                        int(SUBJECT_LINK_RE.match(subject_link["href"]).group(1))
-                        if subject_link
-                        else None
-                    ),
+                    "subject_id": _link_id(subject_link, SUBJECT_LINK_RE),
                     "groups": _cell_text(cells[columns["Группа"]]),
                     "visible": bool(_cell_text(cells[columns["Видимость"]])),
                     "added_at": _cell_text(cells[columns["Дата добавления"]]),
@@ -613,7 +635,7 @@ def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
                 "remove": None,
             }
             for a in cells[columns["Действия"]].find_all("a", href=True):
-                href = a["href"].split("?", 1)[0]
+                href = _path_of(a["href"])
                 action_match = NOTICE_ACTION_RE.match(href)
                 view_match = NOTICE_VIEW_RE.match(href)
                 if action_match:
@@ -628,7 +650,7 @@ def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
             )
             groups: list[dict] = []
             for a in cells[columns["Группа"]].find_all("a", href=True):
-                info_match = GROUP_INFO_RE.match(a["href"].split("?", 1)[0])
+                info_match = GROUP_INFO_RE.match(_path_of(a["href"]))
                 if info_match:
                     groups.append(
                         {
@@ -654,11 +676,7 @@ def parse_notices(html: str, filters: Optional[list[str]] = None) -> dict:
                     "notice_id": notice_id,
                     "title": _cell_text(cells[columns["Заголовок"]]),
                     "subject": _cell_text(cells[columns["Название дисциплины"]]),
-                    "subject_id": (
-                        int(SUBJECT_LINK_RE.match(subject_link["href"]).group(1))
-                        if subject_link
-                        else None
-                    ),
+                    "subject_id": _link_id(subject_link, SUBJECT_LINK_RE),
                     "groups": groups,
                     "active": active,
                     "description": description,
@@ -794,7 +812,7 @@ def parse_task_assignment_file(html: str) -> Optional[str]:
     matching link with its query string stripped, or None.
     """
     for anchor in _soup(html).find_all("a", href=True):
-        href = anchor["href"].split("?", 1)[0]
+        href = _path_of(anchor["href"])
         if TASK_FILE_RE.match(href):
             return href
     return None
@@ -819,7 +837,7 @@ def parse_task_card(html: str) -> dict:
     manage: dict[str, Optional[str]] = {"edit_url": None, "remove_url": None}
 
     for anchor in soup.find_all("a", href=True):
-        href = anchor["href"].split("?", 1)[0]
+        href = _path_of(anchor["href"])
         subject_match = SUBJECT_LINK_RE.match(href)
         if subject_match and subject_id is None:
             subject_id = int(subject_match.group(1))
@@ -868,12 +886,11 @@ def _parse_task_reports_table(table) -> list[dict]:
         if len(cells) < 7:
             continue
         student_link = cells[0].find("a", href=PROFILE_LINK_RE)
-        status_text = _cell_text(cells[1])
-        mark_match = MARK_OF_RE.search(status_text)
+        status, mark, max_mark = _split_status(_cell_text(cells[1]))
         report_id: Optional[int] = None
         download_url: Optional[str] = None
         for anchor in cells[6].find_all("a", href=True):
-            action_match = REPORT_ACTION_RE.match(anchor["href"].split("?", 1)[0])
+            action_match = REPORT_ACTION_RE.match(_path_of(anchor["href"]))
             if action_match:
                 report_id = int(action_match.group(1))
                 if action_match.group(2) == "download":
@@ -881,15 +898,11 @@ def _parse_task_reports_table(table) -> list[dict]:
         rows.append(
             {
                 "student": _cell_text(cells[0]),
-                "student_id": (
-                    int(PROFILE_LINK_RE.match(student_link["href"]).group(1))
-                    if student_link
-                    else None
-                ),
+                "student_id": _link_id(student_link, PROFILE_LINK_RE),
                 "report_id": report_id,
-                "status": status_text,
-                "mark": int(mark_match.group(1)) if mark_match else None,
-                "max_mark": int(mark_match.group(2)) if mark_match else None,
+                "status": status,
+                "mark": mark,
+                "max_mark": max_mark,
                 "uploaded_at": _cell_text(cells[2]),
                 "checked_at": _cell_text(cells[3]),
                 "student_comment": _cell_text(cells[4]),
@@ -914,7 +927,7 @@ def _parse_task_students_table(table) -> list[dict]:
             continue
         create_link = None
         for anchor in tr.find_all("a", href=True):
-            create_match = REPORT_CREATE_RE.match(anchor["href"].split("?", 1)[0])
+            create_match = REPORT_CREATE_RE.match(_path_of(anchor["href"]))
             if create_match:
                 create_link = create_match
                 break
@@ -1010,7 +1023,7 @@ def parse_notice_card(html: str, notice_id: Optional[int] = None) -> dict:
         "remove_url": None,
     }
     for anchor in soup.find_all("a", href=True):
-        href = anchor["href"].split("?", 1)[0]
+        href = _path_of(anchor["href"])
         action_match = NOTICE_ACTION_RE.match(href)
         if action_match and (
             notice_id is None or int(action_match.group(1)) == notice_id
@@ -1066,16 +1079,11 @@ def parse_group_grades(html: str) -> dict:
         if len(cells) < last + 1:
             continue
         marks = []
-        for cell, task in zip(cells[first + 1 : last], task_columns):
-            text = _cell_text(cell)
-            mark_match = MARK_IN_PARENS_RE.search(text)
-            marks.append(
-                {
-                    "task": task,
-                    "status": MARK_IN_PARENS_RE.sub("", text).strip() or None,
-                    "mark": int(mark_match.group(1)) if mark_match else None,
-                }
-            )
+        # the cell slice and the header slice are the same length by
+        # construction (both span first+1..last)
+        for cell, task in zip(cells[first + 1 : last], task_columns, strict=True):
+            status, mark, _ = _split_status(_cell_text(cell))
+            marks.append({"task": task, "status": status or None, "mark": mark})
         total_match = MARK_OF_RE.search(_cell_text(cells[last]))
         out_rows.append(
             {
@@ -1119,14 +1127,6 @@ def parse_group_info(html: str) -> dict:
             cells = tr.find_all("td")
             if len(cells) < 5:
                 continue
-            student_id: Optional[int] = None
-            student_link = cells[1].find("a", href=True)
-            if student_link is not None:
-                profile_match = PROFILE_LINK_RE.match(
-                    student_link["href"].split("?", 1)[0]
-                )
-                if profile_match:
-                    student_id = int(profile_match.group(1))
             num_text = _cell_text(cells[0])
             students.append(
                 {
@@ -1135,13 +1135,12 @@ def parse_group_info(html: str) -> dict:
                     "status": _cell_text(cells[2]),
                     "student_card": _cell_text(cells[3]),
                     "avg_mark": _cell_text(cells[4]),
-                    "student_id": student_id,
+                    "student_id": _link_id(
+                        cells[1].find("a", href=True), PROFILE_LINK_RE
+                    ),
                 }
             )
     return {"group": group_label, "students": students}
-
-
-GROUP_INFO_RE = re.compile(r"^/inside/groups/(\d+)/info$")
 
 
 def parse_subject_groups(html: str, subject_id: int) -> list[dict]:
@@ -1157,7 +1156,7 @@ def parse_subject_groups(html: str, subject_id: int) -> list[dict]:
     soup = _soup(html)
     names: dict[int, str] = {}
     for anchor in soup.find_all("a", href=True):
-        info_match = GROUP_INFO_RE.match(anchor["href"].split("?", 1)[0])
+        info_match = GROUP_INFO_RE.match(_path_of(anchor["href"]))
         if info_match:
             names.setdefault(
                 int(info_match.group(1)), anchor.get_text(" ", strip=True)
@@ -1182,14 +1181,14 @@ def parse_subject_groups(html: str, subject_id: int) -> list[dict]:
     # Grade-sheet links win: on classic cards they carry the same gid
     # as the info link next to it.
     for anchor in soup.find_all("a", href=True):
-        href = anchor["href"].split("?", 1)[0]
+        href = _path_of(anchor["href"])
         print_match = print_re.match(href)
         if print_match:
             _append(int(print_match.group(1)), href)
     # Fallback for cards without grade-sheet links (e.g. ИТ-модули):
     # the info link alone identifies the group.
     for anchor in soup.find_all("a", href=True):
-        info_match = GROUP_INFO_RE.match(anchor["href"].split("?", 1)[0])
+        info_match = GROUP_INFO_RE.match(_path_of(anchor["href"]))
         if info_match:
             _append(int(info_match.group(1)), None)
     return sorted(groups, key=lambda g: g["name"] or "")
@@ -1214,7 +1213,7 @@ def parse_form_fields(html: str, action_re: re.Pattern[str]) -> dict:
     """
     form = None
     for candidate in _soup(html).find_all("form", action=True):
-        if action_re.match(candidate["action"].split("?", 1)[0]):
+        if action_re.match(_path_of(candidate["action"])):
             form = candidate
             break
     if form is None:
@@ -1238,7 +1237,7 @@ def parse_form_fields(html: str, action_re: re.Pattern[str]) -> dict:
             ]
             multiple = node.get("multiple") is not None
             if multiple:
-                chosen: object = selected
+                chosen = selected
             elif selected:
                 chosen = selected[0]
             else:
