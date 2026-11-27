@@ -1,9 +1,10 @@
 """Offline tests for the HTML route-discovery helpers (no network)."""
 
 import httpx
-
 from fake_portal import FakeClient
+
 from guap_teacher_mcp.discover import (
+    _inside_path,
     discover_routes,
     extract_inside_links,
     extract_inside_links_labeled,
@@ -40,6 +41,46 @@ def test_normalize_pattern_collapses_ids() -> None:
         "/inside/student/tasks/{id}/reports/{id}"
     )
     assert normalize_pattern("/inside/profile") == "/inside/profile"
+
+
+def test_inside_path_accepts_cabinet_links() -> None:
+    # Query and fragment dropped, trailing slash stripped, scheme and host
+    # case-insensitive: absolute links must point at exactly pro.guap.ru.
+    assert _inside_path("/inside/x?y=1#z") == "/inside/x"
+    assert _inside_path("https://pro.guap.ru/inside/x/") == "/inside/x"
+    assert _inside_path("HTTPS://PRO.GUAP.RU/inside/x") == "/inside/x"
+
+
+def test_inside_path_rejects_foreign_and_bare_paths() -> None:
+    # A foreign host (even impersonating the portal) and links whose query
+    # merely mentions the cabinet are not cabinet paths.
+    assert _inside_path("https://pro.guap.ru.evil.example/inside/x") is None
+    assert _inside_path("https://evil.example/?next=https://pro.guap.ru/inside/x") is None
+    assert _inside_path("/outside/x") is None
+    assert _inside_path("/inside") is None
+    assert _inside_path("//evil.example/inside/x") is None
+
+
+def test_inside_path_returns_none_for_unparseable_hrefs() -> None:
+    # A href that cannot be parsed (bad port, control character, malformed
+    # punycode label) is not a cabinet link and must not raise.
+    assert _inside_path("https://example.com:abc/inside/x") is None
+    assert _inside_path("\x7f") is None
+    assert _inside_path("https://xn--a.example/inside/x") is None
+
+
+def test_extract_functions_skip_unparseable_links() -> None:
+    # One broken href on a page must not take the whole link scan down.
+    page = """
+<html><body>
+  <a href="/inside/profile">Профиль</a>
+  <a href="https://example.com:abc/inside/x">Битая ссылка</a>
+</body></html>
+"""
+    assert extract_inside_links(page) == {"/inside/profile"}
+    labeled = extract_inside_links_labeled(page)
+    assert [item["path"] for item in labeled] == ["/inside/profile"]
+    assert [item["text"] for item in labeled] == ["Профиль"]
 
 
 def test_extract_inside_links_filters_and_dedupes() -> None:

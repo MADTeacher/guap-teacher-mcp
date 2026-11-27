@@ -21,8 +21,8 @@ import re
 import time
 from collections import deque
 from dataclasses import asdict, dataclass
-from typing import Optional
 
+import httpx
 from bs4 import BeautifulSoup
 
 from .client import GuapClient, is_state_changing
@@ -36,14 +36,40 @@ DEFAULT_START_PATH = "/inside/profile"
 class RouteInfo:
     pattern: str
     status: int
-    redirect: Optional[str] = None
-    title: Optional[str] = None
+    redirect: str | None = None
+    title: str | None = None
     found_on: str = ""
 
 
 def normalize_pattern(path: str) -> str:
     """Collapse numeric path segments: /inside/profile/123 -> /inside/profile/{id}."""
     return NUMERIC_SEGMENT.sub("/{id}", path)
+
+
+def _inside_path(href: str) -> str | None:
+    """The /inside/* path behind an anchor href, or None.
+
+    Query and fragment are dropped, the trailing slash is stripped (unless
+    the path becomes empty), and only paths starting with /inside (but not
+    /inside itself) count. Absolute links are parsed properly: they must
+    point at exactly pro.guap.ru, so a foreign link whose query merely
+    mentions a cabinet URL is not mistaken for a cabinet path. A href that
+    cannot be parsed (bad port, control character, malformed punycode) is
+    not a cabinet link: None, never an exception.
+    """
+    try:
+        url = httpx.URL(href)
+        scheme, host, path = url.scheme, url.host, url.path
+    except (httpx.InvalidURL, UnicodeError):
+        # httpx.InvalidURL (bad port/control chars) and idna errors
+        # (UnicodeError, raised lazily on .host) both mean: unparseable.
+        return None
+    if (scheme or host) and host != "pro.guap.ru":
+        return None
+    path = path.rstrip("/") or path
+    if path.startswith("/inside") and path != "/inside":
+        return path
+    return None
 
 
 def extract_inside_links(html: str) -> set[str]:
@@ -54,12 +80,8 @@ def extract_inside_links(html: str) -> set[str]:
         href = anchor["href"].strip()
         if not href:
             continue
-        if href.startswith("http") and "://pro.guap.ru" not in href:
-            continue  # external link (e.g. Google Drive)
-        path = href.split("://pro.guap.ru", 1)[-1]
-        path = path.split("?", 1)[0].split("#", 1)[0]
-        path = path.rstrip("/") or path
-        if path.startswith("/inside") and path != "/inside":
+        path = _inside_path(href)
+        if path is not None:
             links.add(path)
     return links
 
@@ -72,19 +94,15 @@ def extract_inside_links_labeled(html: str) -> list[dict[str, str]]:
         href = anchor["href"].strip()
         if not href:
             continue
-        if href.startswith("http") and "://pro.guap.ru" not in href:
-            continue
-        path = href.split("://pro.guap.ru", 1)[-1]
-        path = path.split("?", 1)[0].split("#", 1)[0]
-        path = path.rstrip("/") or path
-        if not path.startswith("/inside") or path == "/inside":
+        path = _inside_path(href)
+        if path is None:
             continue
         text = anchor.get_text(" ", strip=True)
         labeled.setdefault(path, text)
     return [{"path": p, "text": t} for p, t in sorted(labeled.items())]
 
 
-def page_title(html: str) -> Optional[str]:
+def page_title(html: str) -> str | None:
     """Best-effort page title: h3.page__title first, then <title>."""
     soup = BeautifulSoup(html, "html.parser")
     node = soup.select_one("h3.page__title") or soup.title
