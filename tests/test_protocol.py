@@ -1,6 +1,6 @@
 """Offline tests for protocol.py (review protocol journal)."""
 
-from pathlib import Path
+import json
 
 import pytest
 from openpyxl import load_workbook
@@ -9,6 +9,7 @@ from guap_teacher_mcp.protocol import (
     DEFAULT_PORTAL_STATUS,
     SHEET,
     append_records,
+    main,
     mark_posted,
     pending_rows,
     read_rows,
@@ -116,6 +117,45 @@ def test_mark_posted_flags_latest_row(tmp_path):
 def test_pending_missing_file_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         read_rows(tmp_path / "nope.xlsx")
+
+
+def test_pending_non_xlsx_file_reports_error_without_traceback(tmp_path, capsys):
+    txt = tmp_path / "not-a-journal.txt"
+    txt.write_text("hello", encoding="utf-8")
+    assert main(["pending", str(txt)]) == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_append_identical_record_twice_writes_one_row(tmp_path):
+    xlsx = tmp_path / "Протокол.xlsx"
+    assert append_records(_record(101), xlsx) == [2]
+    # a re-append of the very same record must not duplicate the row
+    assert append_records(_record(101), xlsx) == [2]
+    assert len(read_rows(xlsx)) == 1
+
+
+def test_append_batch_duplicates_and_empty_fields(tmp_path):
+    xlsx = tmp_path / "Протокол.xlsx"
+    append_records(_record(103, proposed_mark=""), xlsx)
+    # "" round-trips to None in xlsx: still an exact duplicate of row 2;
+    # a duplicate inside the same batch maps to the row written for the first
+    rows = append_records([_record(103, proposed_mark=""), _record(104)], xlsx)
+    assert rows == [2, 3]
+    assert len(read_rows(xlsx)) == 2
+
+
+def test_append_cli_reports_skipped_duplicates(tmp_path, capsys):
+    xlsx = tmp_path / "Протокол.xlsx"
+    payload = tmp_path / "record.json"
+    payload.write_text(
+        json.dumps(_record(101), ensure_ascii=False), encoding="utf-8"
+    )
+    assert main(["append", str(xlsx), str(payload)]) == 0
+    assert "appended 1 row(s)" in capsys.readouterr().out
+    assert main(["append", str(xlsx), str(payload)]) == 0
+    out = capsys.readouterr().out
+    assert "appended 0 row(s)" in out
+    assert "skipped 1 duplicate(s)" in out
 
 
 def test_mark_posted_unknown_report_id(tmp_path):
