@@ -1330,9 +1330,11 @@ async def list_subjects(
             group=group,
             type=type,
             controltype=controltype,
-            # The portal only runs the search when searchtext is present.
-            searchtext="",
         )
+        # The portal only runs the search when searchtext is present: keep
+        # the empty value even when nothing else is filtered (_filters
+        # drops empty values on purpose — other callers rely on that).
+        params["searchtext"] = ""
         if page is not None:
             params["page"] = page
         response = client.get("/inside/subjects/new", params=params)
