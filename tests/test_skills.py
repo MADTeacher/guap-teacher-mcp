@@ -136,3 +136,9 @@ def test_canonical_skills_document_customization_section():
         assert "## Настройка под себя" in skill.markdown, skill.name
         assert "~/.agents/skills" in skill.markdown, skill.name
         assert "guap-teacher skills diff" in skill.markdown, skill.name
+
+
+def test_canonical_skills_customize_section_lists_deepseek_harness():
+    """Every canonical skill must mention DeepSeek Harness in its markdown."""
+    for skill in load_skills(REPO_SKILLS):
+        assert "DeepSeek Harness" in skill.markdown, skill.name
